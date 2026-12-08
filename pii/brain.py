@@ -5,7 +5,7 @@ brain.py ask "question"    redact -> agy in bwrap -> fill {{keys}} locally -> JS
 brain.py check             prove the sandbox cannot see private paths
 brain.py selftest
 """
-import json, os, re, shutil, subprocess, sys, tempfile, time
+import contextlib, json, os, re, shutil, subprocess, sys, tempfile, time
 
 import pii
 
@@ -67,30 +67,54 @@ def prepare_agy_home():
     """agy gets its own empty home: no history from other sessions, only what it needs to sign in."""
     target = AGY_HOME + "/.gemini/antigravity-cli"
     os.makedirs(target, mode=0o700, exist_ok=True)
-    for name in ("settings.json", "installation_id"):
+    for name in ("installation_id",):
         source = f"{HOME}/.gemini/antigravity-cli/{name}"
         if os.path.exists(source) and not os.path.exists(f"{target}/{name}"):
             shutil.copy(source, f"{target}/{name}")
 
 
-def run_agy(prompt):
-    prepare_agy_home()
+SECRETS = "org.freedesktop.secrets"
+ROOT = "/org/freedesktop/secrets"
+
+
+def proxy_rules():
+    """The keyring also holds other logins (browser, GitHub). Let through reading agy's own entry only."""
+    found = subprocess.run(["gdbus", "call", "--session", "--dest", SECRETS, "--object-path", ROOT, "--method",
+                            "org.freedesktop.Secret.Service.SearchItems", "{'service': 'gemini'}"],
+                           capture_output=True, text=True, check=True, timeout=20).stdout
+    items = re.findall(ROOT + r"/collection/\w+/\w+", found)
+    if not items:
+        raise RuntimeError("agy is not signed in (no keyring entry)")
+    calls = [f"org.freedesktop.DBus.Properties.Get@{ROOT}", f"org.freedesktop.Secret.Service.OpenSession@{ROOT}",
+             f"org.freedesktop.Secret.Service.Unlock@{ROOT}",
+             f"org.freedesktop.Secret.Collection.SearchItems@{ROOT}/collection/login",
+             f"org.freedesktop.Secret.Session.Close@{ROOT}/session/*"]
+    calls += [f"org.freedesktop.Secret.Item.GetSecret@{item}" for item in items]
+    return ["--filter"] + [f"--call={SECRETS}={c}" for c in calls]
+
+
+@contextlib.contextmanager
+def keyring_proxy():
     with tempfile.TemporaryDirectory() as run:
-        # agy keeps its sign-in token in the system keyring; the proxy lets through that service only
-        proxy = subprocess.Popen(["xdg-dbus-proxy", os.environ["DBUS_SESSION_BUS_ADDRESS"], run + "/bus",
-                                  "--filter", "--talk=org.freedesktop.secrets"])
+        proxy = subprocess.Popen(["xdg-dbus-proxy", os.environ["DBUS_SESSION_BUS_ADDRESS"], run + "/bus"] + proxy_rules())
         try:
             for _ in range(50):
                 if os.path.exists(run + "/bus"):
                     break
                 time.sleep(0.1)
-            done = subprocess.run(sandbox(run + "/bus") + [
-                "/opt/agy", "-p", prompt, "--model", MODEL, "--add-dir", "/vault", "--mode", "plan",
-                "--output-format", "json", "--json-schema", json.dumps(SCHEMA), "--print-timeout", "90s",
-            ], capture_output=True, text=True, timeout=120)
+            yield run + "/bus"
         finally:
             proxy.terminate()
             proxy.wait()
+
+
+def run_agy(prompt):
+    prepare_agy_home()
+    with keyring_proxy() as bus:
+        done = subprocess.run(sandbox(bus) + [
+            "/opt/agy", "-p", prompt, "--model", MODEL, "--add-dir", "/vault", "--mode", "plan",
+            "--output-format", "json", "--json-schema", json.dumps(SCHEMA), "--print-timeout", "90s",
+        ], capture_output=True, text=True, timeout=120)
     try:
         reply = json.loads(done.stdout)
         return reply["structured_output"]
@@ -140,6 +164,23 @@ def check():
         ok &= hidden
         print("hidden " if hidden else "VISIBLE", path.replace(HOME, "~"))
     ok &= subprocess.run(sandbox() + ["/usr/bin/test", "-e", "/vault/Vault map.md"]).returncode == 0
+    # with the bus attached, as when asking: other keyring entries must be refused
+    every = subprocess.run(["gdbus", "call", "--session", "--dest", SECRETS, "--object-path", ROOT, "--method",
+                            "org.freedesktop.Secret.Service.SearchItems", "{}"], capture_output=True, text=True).stdout
+    items = re.findall(ROOT + r"/collection/\w+/\w+", every)
+    allowed = " ".join(proxy_rules())
+    others = [i for i in items if f"GetSecret@{i} " not in allowed + " "]
+    with keyring_proxy() as bus:
+        def call(path, method, *args):
+            return subprocess.run(sandbox(bus) + ["/usr/bin/gdbus", "call", "--session", "--dest", SECRETS,
+                                  "--object-path", path, "--method", method, *args], capture_output=True, text=True)
+        refused = [call(i, "org.freedesktop.Secret.Item.GetSecret", "/")  # error text must be the proxy's, not the keyring's
+                   for i in others]
+        denied = sum("AccessDenied" in r.stderr for r in refused)
+        bulk = "AccessDenied" in call(ROOT, "org.freedesktop.Secret.Service.GetSecrets", "[]", "/").stderr
+        listing = "AccessDenied" in call(ROOT, "org.freedesktop.Secret.Service.SearchItems", "{}").stderr
+    print(f"other keyring entries refused: {denied}/{len(others)}, bulk read refused: {bulk}, listing all refused: {listing}")
+    ok &= denied == len(others) and bulk and listing
     store, leaks = pii.load(), 0
     for folder, _, files in os.walk(MIRROR):
         for name in files:

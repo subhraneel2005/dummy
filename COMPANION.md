@@ -1,7 +1,7 @@
 # Desktop companion (Linux)
 
 A small mascot that floats on the desktop and answers questions from your Obsidian vault.
-The model never sees your personal details or your private folder.
+The model reads a copy of the notes outside `Confidential/`, with the values from your details file replaced by placeholders.
 
 ## How it works
 
@@ -27,6 +27,7 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
 ## Limits
 
 - Redaction only catches what is in your details file, plus email, phone and ID-number patterns.
-- `agy` needs the system keyring to sign in, so the sandboxed process can ask the keyring for other secrets.
+- `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
+- City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
 - Text input only. No speech, screenshots, browser actions or hand-off to Claude Code yet.

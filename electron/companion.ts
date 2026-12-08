@@ -106,6 +106,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(() => {
     createWindow();
+    // the shortcut may be what starts the app
+    if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
     tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
     tray.setToolTip("Desktop companion");
     buildMenu(true);
