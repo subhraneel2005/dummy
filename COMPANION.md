@@ -1,0 +1,32 @@
+# Desktop companion (Linux)
+
+A small mascot that floats on the desktop and answers questions from your Obsidian vault.
+The model never sees your personal details or your private folder.
+
+## How it works
+
+1. `pii/brain.py` copies every note outside `Confidential/` into a cache, replacing your personal details with `{{key}}` names.
+2. The Antigravity CLI (`agy`) runs inside `bwrap`. It can see that copy and its own empty home, nothing else of yours.
+3. The reply comes back with `{{key}}` names; local code fills in the values for display.
+
+## Set up
+
+Needs Linux, `bwrap`, `xdg-dbus-proxy`, Python 3, Node 22, and a signed-in `agy`.
+
+Put your details in `~/Obsidian/Main/Confidential/Severity1/details.json` (flat JSON, for example
+`{"name.full": "…", "email.primary": "…", "phone.primary": "…", "dob": "YYYY-MM-DD"}`).
+`COMPANION_VAULT` and `PII_STORE` override the paths.
+
+```bash
+python3 pii/brain.py check        # private paths hidden, copy is clean
+cd electron && npm install && npm run companion
+```
+
+Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk` to open the input.
+
+## Limits
+
+- Redaction only catches what is in your details file, plus email, phone and ID-number patterns.
+- `agy` needs the system keyring to sign in, so the sandboxed process can ask the keyring for other secrets.
+- The sandbox shares the network.
+- Text input only. No speech, screenshots, browser actions or hand-off to Claude Code yet.

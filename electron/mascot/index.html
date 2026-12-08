@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+<title>Companion</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; font: 14px system-ui, sans-serif; overflow: hidden; }
+  body { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; gap: 8px; padding: 8px; box-sizing: border-box; }
+  .card { background: #17232b; color: #eef6f5; border: 1px solid #2f4750; border-radius: 12px; padding: 10px 12px; width: 100%; box-sizing: border-box; }
+  #bubble { max-height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+  #input { width: 100%; box-sizing: border-box; background: #0f181e; color: inherit; border: 1px solid #2f4750; border-radius: 8px; padding: 8px; font: inherit; }
+  [hidden] { display: none !important; }
+  #mascot { background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
+  #drag { -webkit-app-region: drag; cursor: move; color: #5f8b8a; user-select: none; }
+  .row { display: flex; align-items: flex-end; gap: 2px; }
+  .body { animation: breathe 3s ease-in-out infinite; transform-origin: 48px 90px; }
+  .eyes { animation: blink 5s infinite; transform-origin: 48px 52px; }
+  .leaf { animation: sway 4s ease-in-out infinite; transform-origin: 48px 28px; }
+  [data-state="thinking"] .leaf { animation: sway .5s ease-in-out infinite; }
+  [data-state="thinking"] .eyes { animation: look 1.2s ease-in-out infinite; }
+  [data-state="talking"] .body { animation: breathe .5s ease-in-out 6; }
+  @keyframes breathe { 50% { transform: scale(1.04, .96); } }
+  @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.1); } }
+  @keyframes sway { 0%, 100% { transform: rotate(-10deg); } 50% { transform: rotate(14deg); } }
+  @keyframes look { 0%, 100% { transform: translateX(-4px); } 50% { transform: translateX(4px); } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+</head>
+<body>
+  <div id="bubble" class="card" role="status" aria-live="polite" hidden></div>
+  <form id="form" class="card" hidden>
+    <input id="input" aria-label="Ask the companion" placeholder="Ask, then press Enter" maxlength="4000" autocomplete="off">
+  </form>
+  <div class="row">
+    <span id="drag" title="Drag to move" aria-hidden="true">⠿</span>
+    <button id="mascot" type="button" aria-label="Ask the companion" data-state="idle">
+      <svg width="96" height="96" viewBox="0 0 96 96">
+        <g class="leaf"><path d="M48 28V16" stroke="#2c7a6b" stroke-width="3"/><path d="M48 17q12-14 22-6-8 13-22 6z" fill="#7bd88f"/></g>
+        <g class="body">
+          <path d="M48 26c24 0 36 20 36 40 0 16-14 24-36 24S12 82 12 66c0-20 12-40 36-40z" fill="#3fb8af"/>
+          <g class="eyes" fill="#0f181e"><circle cx="35" cy="55" r="6"/><circle cx="61" cy="55" r="6"/></g>
+          <path d="M40 70q8 7 16 0" fill="none" stroke="#0f181e" stroke-width="3" stroke-linecap="round"/>
+        </g>
+      </svg>
+    </button>
+  </div>
+  <script src="mascot.js"></script>
+</body>
+</html>

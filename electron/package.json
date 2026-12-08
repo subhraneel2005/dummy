@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc -b && tsc -p tsconfig.preload.json",
     "dev": "sh scripts/dev.sh",
+    "companion": "npm run build && sh scripts/companion.sh",
     "dev:electron": "npm run build && electron .",
     "setup:whisper": "sh scripts/setup-whisper.sh",
     "db:generate": "drizzle-kit generate",
