@@ -37,6 +37,9 @@ python3 pii/brain.py check        # private paths hidden, copy is clean
 cd electron && npm install && npm run companion
 ```
 
+On Ubuntu 24.04 and later, run this once first: `sudo sh electron/scripts/allow-sandbox.sh`.
+It adds an AppArmor rule that lets Electron's sandbox run (Ubuntu blocks it by default), so the app keeps its sandbox on.
+
 The first start opens **Setup**:
 - **Brain.** Choose one:
   - `agy`: your Google sign-in, about 3-7 s per answer.
@@ -53,7 +56,7 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
 ## Tray menu
 
 - A status line: the backend, and whether it is ready, answering or off.
-- **Companion on**: off hides the mascot and stops the brain, the model and the keyring proxy.
+- **Disconnect** / **Connect**: Disconnect closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also reconnects.
 - **Ask…** and **Use my notes**.
 - **React to Claude Code**.
 - **Free memory now**: stops the model process.

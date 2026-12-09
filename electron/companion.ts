@@ -62,7 +62,11 @@ function createWindow() {
   win.once("ready-to-show", () => on && win?.showInactive());
   win.on("show", updatePolling);
   win.on("hide", updatePolling);
-  win.on("closed", () => (win = null));
+  win.on("closed", () => {
+    win = null;
+    updatePolling();
+  });
+  asleep = false; // a new page starts awake
 }
 
 function openSetup() {
@@ -82,7 +86,7 @@ function openSetup() {
   setupWin.loadFile(join(assets, "setup.html"));
   setupWin.on("closed", () => {
     setupWin = null;
-    if (!win) startCompanion(); // first run: the mascot appears once setup is closed
+    if (!win && on) startCompanion(); // first run: the mascot appears once setup is closed (not when disconnected)
   });
 }
 
@@ -211,10 +215,13 @@ function setOn(next: boolean) {
   tray?.setImage(nativeImage.createFromPath(join(assets, on ? "tray-on.png" : "tray-off.png")));
   if (on) {
     if (!brainProc) startBrain();
-    win?.showInactive();
+    if (win) win.showInactive();
+    else createWindow(); // shown on ready-to-show
   } else {
-    win?.hide();
-    stopBrain(); // "off" means off: the model and the keyring proxy end too
+    // Disconnect: only the tray stays. The mascot page is destroyed (frees its renderer process),
+    // and the brain, model and keyring proxy end.
+    win?.destroy();
+    stopBrain();
   }
   applySettings(settings); // starts or stops the Claude Code watcher
 }
@@ -226,7 +233,7 @@ function buildMenu() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: `${BACKEND_NAMES[settings.backend]}: ${state}`, enabled: false },
-      { label: "Companion on", type: "checkbox", checked: on, click: () => setOn(!on) },
+      { label: on ? "Disconnect (keep only this icon)" : "Connect", click: () => setOn(!on) },
       { label: "Ask…", enabled: on, click: openInput },
       { type: "separator" },
       { label: "Use my notes (personal answers)", type: "checkbox", checked: settings.useNotes,
@@ -250,10 +257,9 @@ function openInput() {
 }
 
 function startCompanion() {
-  createWindow();
-  if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
   if (!tray) tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
   setOn(true);
+  if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
 }
 
 // ---------- setup page API ----------
@@ -364,9 +370,12 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_event, argv) => {
-    if (argv.includes("--toggle-talk")) openInput();
-    else if (argv.includes("--setup")) openSetup();
-    else win?.showInactive();
+    if (argv.includes("--setup")) openSetup();
+    else if (on) argv.includes("--toggle-talk") ? openInput() : win?.showInactive();
+    else {
+      setOn(true); // starting it again while disconnected reconnects
+      if (argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
+    }
   });
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("will-quit", () => {
