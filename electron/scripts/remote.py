@@ -9,6 +9,7 @@ only after the user approved that exact action:
   {"click": [x, y]}   x, y from 0 to 1000 across the whole monitor (left/top = 0)
   {"type": "text"}    typed into whatever has focus
   {"key": "Tab"}      one key from KEYS
+  {"scroll": [x, y, n]}  n wheel steps down (negative: up) with the pointer at x, y (0-1000)
 Replies one JSON line each: first {"ready": true, "size": [w, h]} or {"error": ...}, then {"ok": true} or {"error": ...}.
 
 remote.py selftest   checks the pure parts (no portal)
@@ -125,6 +126,13 @@ def main():
                     if shift:
                         press(SHIFT, False)
                     time.sleep(0.01)
+            elif "scroll" in msg:
+                x, y, n = msg["scroll"]
+                notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", node, scale(x, width), scale(y, height))
+                time.sleep(0.05)
+                for _ in range(min(15, abs(int(n)))):  # one detent at a time: pages scroll smoothly and reliably
+                    notify("NotifyPointerAxisDiscrete", "(oa{sv}ui)", 0, 1 if n > 0 else -1)
+                    time.sleep(0.03)
             elif "key" in msg:
                 if msg["key"] not in KEYS:
                     raise ValueError(f"unknown key {msg['key']!r}")

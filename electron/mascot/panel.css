@@ -62,6 +62,20 @@ body.busy .dot { background: var(--accent); }
 .icon:hover { background: var(--bg-2); color: var(--text); }
 .icon svg, .tool svg, .send svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
+/* ---------- previous chats ---------- */
+#chats { max-height: 340px; overflow-y: auto; padding: 0 8px 8px; }
+.chats-head { padding: 2px 6px 6px; font-weight: 600; }
+.muted { color: var(--muted); font-weight: 400; font-size: 12px; }
+.chat-row { display: flex; align-items: center; gap: 4px; border-radius: 9px; padding: 2px 2px 2px 8px; }
+.chat-row:hover, .chat-row.current { background: var(--bg-2); }
+.chat-open { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 5px 0; cursor: pointer; }
+.chat-open b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-open span { font-size: 11.5px; color: var(--muted); }
+.chat-row .icon { padding: 4px; font-size: 14px; line-height: 1; }
+.chat-row .star.on { color: #e7b84b; }
+.chat-empty { color: var(--muted); padding: 10px 6px; }
+#chats-btn[aria-pressed="true"] { color: var(--accent); }
+
 /* ---------- conversation ---------- */
 #log { position: relative; max-height: 340px; overflow-y: auto; padding: 2px 14px 10px; display: flex; flex-direction: column; gap: 10px; user-select: text; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #panel.compact #head, #panel.compact #log { display: none; }

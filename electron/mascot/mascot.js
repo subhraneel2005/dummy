@@ -137,14 +137,8 @@ async function loadHistory() {
   if (busy || log.querySelector(".msg.user")) return;
   const r = await window.companion.history();
   if (form.hidden || busy || log.querySelector(".msg.user")) return;
-  for (const t of r.turns ?? []) {
-    addUser(t.q);
-    const old = document.createElement("div");
-    old.className = "msg bot old";
-    old.append(Md.render(t.a));
-    log.insertBefore(old, bubble);
-  }
-  updateEmpty();
+  currentChat = r.chat ?? null;
+  renderTurns(r.turns);
   scrollDown();
 }
 
@@ -190,6 +184,7 @@ function toggle() {
     const onlyForm = remindBox.hidden && $("act").hidden;
     const close = () => {
       setOpen(false);
+      if (!chatsBox.hidden) showChats(false);
       clearChat(); // off the screen; the chat itself stays on disk and comes back when the panel opens
     };
     onlyForm ? fadeOut(close) : close();
@@ -372,9 +367,94 @@ window.companion.onLook((x, y) => {
   Mascot.look(art, clamp((x - mascotBox.left - mascotBox.width / 2) / 400), clamp((y - mascotBox.top - mascotBox.height / 2) / 400));
 });
 $("close").addEventListener("click", () => !form.hidden && toggle());
+// ---------- previous chats: open one, star it (never deleted), or delete it ----------
+const chatsBox = $("chats");
+const chatList = $("chat-list");
+const chatsBtn = $("chats-btn");
+let currentChat = null;
+function showChats(show) {
+  chatsBox.hidden = !show;
+  log.hidden = show;
+  chatsBtn.setAttribute("aria-pressed", String(show));
+  if (show) listChats();
+  else scrollDown();
+}
+const ago = (t) => {
+  const d = (Date.now() / 1000 - t) / 86400;
+  return d < 1 ? new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d < 7 ? new Date(t * 1000).toLocaleDateString([], { weekday: "short" }) : new Date(t * 1000).toLocaleDateString();
+};
+async function listChats() {
+  const r = await window.companion.chats();
+  const chats = r.chats ?? [];
+  chatList.replaceChildren(...chats.map((c) => {
+    const row = document.createElement("div");
+    row.className = "chat-row" + (c.id === currentChat ? " current" : "");
+    row.setAttribute("role", "listitem");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "chat-open";
+    open.append(Object.assign(document.createElement("b"), { textContent: c.title }), // textContent: never HTML
+      Object.assign(document.createElement("span"), { textContent: `${ago(c.updated)} · ${c.turns} message${c.turns > 1 ? "s" : ""}` }));
+    open.addEventListener("click", () => openChat(c.id));
+    const star = document.createElement("button");
+    star.type = "button";
+    star.className = "icon star" + (c.starred ? " on" : "");
+    star.textContent = c.starred ? "★" : "☆";
+    star.title = c.starred ? "Starred: kept forever (click to unstar)" : "Star: keep this chat forever";
+    star.addEventListener("click", () => {
+      c.starred = !c.starred;
+      window.companion.starChat(c.id, c.starred);
+      star.textContent = c.starred ? "★" : "☆";
+      star.classList.toggle("on", c.starred);
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon";
+    del.textContent = "🗑";
+    del.title = "Delete this chat (click twice)";
+    del.addEventListener("click", () => {
+      if (!del.classList.contains("armed")) { // a second click within 3 s confirms
+        del.classList.add("armed");
+        del.textContent = "Delete?";
+        return setTimeout(() => { del.classList.remove("armed"); del.textContent = "🗑"; }, 3000);
+      }
+      window.companion.deleteChat(c.id);
+      if (c.id === currentChat) { currentChat = null; clearChat(); }
+      row.remove();
+      if (!chatList.children.length) chatList.append(Object.assign(document.createElement("div"), { className: "chat-empty", textContent: "No saved chats." }));
+    });
+    row.append(open, star, del);
+    return row;
+  }));
+  if (!chats.length) chatList.append(Object.assign(document.createElement("div"), { className: "chat-empty", textContent: "No saved chats yet." }));
+}
+function renderTurns(turns) {
+  for (const t of turns ?? []) {
+    addUser(t.q);
+    const old = document.createElement("div");
+    old.className = "msg bot old";
+    old.append(Md.render(t.a));
+    log.insertBefore(old, bubble);
+  }
+  updateEmpty();
+}
+async function openChat(id) {
+  if (busy) return;
+  clearChat();
+  const r = await window.companion.openChat(id);
+  currentChat = r.chat ?? id;
+  renderTurns(r.turns);
+  showChats(false);
+  input.focus();
+}
+chatsBtn.addEventListener("click", () => !busy && showChats(chatsBox.hidden));
+
 $("new").addEventListener("click", () => {
   if (busy) return;
   window.companion.newChat();
+  currentChat = null;
+  showChats(false);
   clearChat();
   input.focus();
 });
@@ -471,6 +551,7 @@ form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const question = input.value.trim();
   if (!question || busy) return;
+  if (!chatsBox.hidden) showChats(false);
   if (prefs.screen) return doIt(); // control mode: every request acts on the screen (act.js)
   touch();
   archive();
@@ -492,6 +573,7 @@ form.addEventListener("submit", async (e) => {
     setTimeout(() => art.dataset.state === "sad" && rest(), 4000);
     return;
   }
+  currentChat = reply.chat ?? currentChat;
   const missing = reply.missing?.length ? `\n\n*Not in your details file: ${reply.missing.join(", ")}*` : "";
   showFiles(reply.files ?? []);
   actions.hidden = false;

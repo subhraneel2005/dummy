@@ -301,6 +301,7 @@ function brainConfig() {
     use_notes: settings.useNotes,
     key: settings.backend === "agy" ? "" : readSecret(settings.backend),
     gemini_key: hasSecret("gemini-api") ? readSecret("gemini-api") : "", // voice input, whatever the brain
+    chat_days: settings.chatDays,
   };
 }
 
@@ -470,43 +471,16 @@ async function toggleScreenMode(want = !screenModeOn()) {
 function buildMenu() {
   if (!tray) return;
   const state = !on ? "asleep" : !brainProc ? "brain stopped" : busy ? "working…" : "ready";
-  const toggle = (key: "useNotes" | "reactClaude" | "roam" | "water") => () => applySettings({ ...settings, [key]: !settings[key] });
-  const level = (activity: Settings["activity"]) => ({ label: { calm: "Calm (every minute or so)", normal: "Normal (every 6-12 s while you work)", lively: "Lively (every 3-6 s)" }[activity],
-    type: "radio" as const, checked: settings.activity === activity, click: () => applySettings({ ...settings, activity }) });
   tray.setToolTip(`Clawd: ${BACKEND_NAMES[settings.backend]}, ${state}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Clawd · ${BACKEND_NAMES[settings.backend]} · ${state}`, enabled: false },
     { label: "Open Clawd", enabled: on, click: openInput },
     { label: "New chat", enabled: on, click: () => { chatId = null; win?.webContents.send("new-chat"); } },
     { label: "Speak", enabled: on, click: () => sendCommand("speak") },
-    { label: "Control screen mode", type: "checkbox", checked: screenModeOn(), enabled: on, click: (i) => toggleScreenMode(i.checked) },
-    { type: "separator" },
-    { label: "Brain", submenu: [
-      { label: "Use my notes when a question is about me", type: "checkbox", checked: settings.useNotes, click: toggle("useNotes") },
-      { label: "Free memory now (stop the model)", enabled: on && Boolean(brainProc), click: () => send({ sleep: true }) },
-      { label: "Restart brain", enabled: on, click: () => { stopBrain(); startBrain(); } },
-      { label: "Setup (model, keys, vault)…", click: openSetup },
-    ] },
-    { label: "Mascot", submenu: [
-      { label: "Walk, play and climb walls", type: "checkbox", checked: settings.roam, click: toggle("roam") },
-      { type: "separator" }, level("calm"), level("normal"), level("lively"), { type: "separator" },
-      { label: "React to Claude Code (confetti when done, wave when it asks)", type: "checkbox", checked: settings.reactClaude, click: toggle("reactClaude") },
-      { label: "Drink-water reminder (hourly)", type: "checkbox", checked: settings.water, click: toggle("water") },
-      { label: "Put back in the corner", enabled: on, click: () => { settings = { ...settings, pos: null }; saveSettings(settings); win?.destroy(); createWindow(); } },
-    ] },
-    { label: "Data", submenu: [
-      { label: "Open saved chats", click: () => shell.openPath(CHATS_DIR) },
-      { label: "Open logs", click: () => shell.openPath(join(CACHE_DIR, "logs")) },
-      { label: "Delete all saved chats…", click: () => confirmClear("chats") },
-      { label: "Clear cache (note copy and logs)…", click: () => confirmClear("cache") },
-    ] },
-    { label: "Start at login", type: "checkbox", checked: existsSync(autostartFile), click: (item) => { setAutostart(item.checked); buildMenu(); } },
-    { label: "Keyboard shortcuts", submenu: [
-      { label: SHORTCUTS, enabled: false },
-      { label: "Install them in GNOME", click: installShortcuts },
-    ] },
+    { label: "Control screen", type: "checkbox", checked: screenModeOn(), enabled: on, click: (i) => toggleScreenMode(i.checked) },
     { type: "separator" },
     { label: on ? "Sleep (keep only this icon)" : "Wake up", click: () => setOn(!on) },
+    { label: "Settings…", click: openSetup },
     { label: "Quit", click: () => app.quit() },
   ]));
 }
@@ -514,19 +488,21 @@ function buildMenu() {
 const CHATS_DIR = join(homedir(), ".local", "share", "claude-companion", "chats");
 const CACHE_DIR = join(homedir(), ".cache", "claude-companion");
 function confirmClear(what: "chats" | "cache") {
-  const r = dialog.showMessageBoxSync({ type: "question", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0,
+  const opts: Electron.MessageBoxSyncOptions = { type: "question", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0,
     message: what === "chats" ? "Delete all saved chats? This cannot be undone." : "Clear the cache?",
-    detail: what === "chats" ? CHATS_DIR : "The redacted copy of your notes (rebuilt on the next question) and the logs. Sign-ins are kept." });
-  if (r !== 1) return;
+    detail: what === "chats" ? CHATS_DIR + "\nStarred chats are deleted too." : "The redacted copy of your notes (rebuilt on the next question) and the logs. Sign-ins are kept." };
+  const r = setupWin ? dialog.showMessageBoxSync(setupWin, opts) : dialog.showMessageBoxSync(opts);
+  if (r !== 1) return false;
   if (!brainProc) startBrain();
   send({ clear: what });
   if (what === "chats") { chatId = null; win?.webContents.send("new-chat"); }
+  return true;
 }
 
 // GNOME custom shortcuts (Wayland lets apps grab no global keys): each runs companion.sh with a flag
-function installShortcuts() {
-  execFile("sh", [join(import.meta.dirname, "..", "scripts", "install-shortcuts.sh")], (err, out) =>
-    dialog.showMessageBox({ message: err ? "Could not install the shortcuts" : "Shortcuts installed", detail: err ? err.message : out }));
+function installShortcuts(): Promise<{ ok?: true; message?: string; error?: string }> {
+  return new Promise((resolve) => execFile("sh", [join(import.meta.dirname, "..", "scripts", "install-shortcuts.sh")],
+    (err, out) => resolve(err ? { error: err.message } : { ok: true, message: "Installed:\n" + out.trim() })));
 }
 
 // a command from a shortcut, the tray or a second launch, carried out by the page
@@ -660,6 +636,24 @@ function registerIpc() {
     }
   });
   ipcMain.on("companion:new-chat", () => (chatId = null));
+  // previous chats: list, open one, star (kept forever), delete
+  ipcMain.handle("companion:chats", async () => (busy ? { chats: [] } : request({ chats: true })));
+  ipcMain.handle("companion:open-chat", async (_event, id: unknown) => {
+    if (busy || typeof id !== "string" || !/^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(id)) return { turns: [] };
+    chatId = id;
+    return request({ history: id });
+  });
+  ipcMain.on("companion:star-chat", (_event, id: unknown, starred: unknown) => {
+    if (typeof id !== "string") return;
+    if (!brainProc) startBrain();
+    send({ star: id, on: starred === true });
+  });
+  ipcMain.on("companion:delete-chat", (_event, id: unknown) => {
+    if (typeof id !== "string") return;
+    if (id === chatId) chatId = null;
+    if (!brainProc) startBrain();
+    send({ delete_chat: id });
+  });
   // dragging the mascot itself: once the page says a drag started, the window follows the real cursor (read
   // here, so it cannot drift the way page coordinates do while the window moves under them) until the release
   let dragTimer: NodeJS.Timeout | null = null;
@@ -696,7 +690,27 @@ function registerIpc() {
       saved: { claude: hasSecret("claude"), "gemini-api": hasSecret("gemini-api") }, // never the values
       status: await brainStatus(),
       firstRun: isFirstRun(),
+      autostart: existsSync(autostartFile),
+      paths: { chats: CHATS_DIR, logs: join(CACHE_DIR, "logs"), cache: CACHE_DIR },
     };
+  });
+  ipcMain.handle("setup:action", async (event, name: unknown) => {
+    if (!fromSetup(event)) return null;
+    switch (name) {
+      case "install-shortcuts": return installShortcuts();
+      case "open-chats": mkdirSync(CHATS_DIR, { recursive: true, mode: 0o700 }); return shell.openPath(CHATS_DIR).then((e) => (e ? { error: e } : { ok: true }));
+      case "open-logs": mkdirSync(join(CACHE_DIR, "logs"), { recursive: true, mode: 0o700 }); return shell.openPath(join(CACHE_DIR, "logs")).then((e) => (e ? { error: e } : { ok: true }));
+      case "delete-chats": return confirmClear("chats") ? { ok: true, message: "All saved chats deleted." } : { ok: true, message: "Nothing deleted." };
+      case "clear-cache": return confirmClear("cache") ? { ok: true, message: "Cache cleared." } : { ok: true, message: "Nothing cleared." };
+      case "free-memory": send({ sleep: true }); return { ok: true, message: "Model stopped; it starts again on the next question." };
+      case "restart-brain": stopBrain(); startBrain(); return { ok: true, message: "Brain restarted." };
+      case "corner":
+        settings = { ...settings, pos: null };
+        saveSettings(settings);
+        if (on) { win?.destroy(); createWindow(); }
+        return { ok: true, message: "Clawd is back in the bottom-right corner." };
+      default: return { error: "Unknown action." };
+    }
   });
   ipcMain.handle("setup:browse", async (event) => {
     if (!fromSetup(event)) return null;
@@ -721,11 +735,14 @@ function registerIpc() {
       vault: typeof r.vault === "string" && r.vault.trim() ? r.vault.trim() : settings.vault,
       useNotes: r.useNotes !== false,
       reactClaude: r.reactClaude === true,
-      roam: settings.roam, // tray-only settings stay as they are
-      water: settings.water,
+      roam: r.roam !== false,
+      water: r.water !== false,
       pos: settings.pos,
-      activity: settings.activity,
+      activity: r.activity === "calm" || r.activity === "lively" ? r.activity : "normal",
+      chatDays: [0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
     });
+    const auto = (raw as { autostart?: unknown }).autostart;
+    if (typeof auto === "boolean" && auto !== existsSync(autostartFile)) setAutostart(auto);
     return { ok: true };
   });
   ipcMain.handle("setup:test", async (event) => {

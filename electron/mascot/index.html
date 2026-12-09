@@ -15,12 +15,18 @@
       <header id="head" title="Drag to move">
         <span class="title"><span class="dot"></span>Clawd</span>
         <span class="head-tools">
-          <button id="new" type="button" class="icon" title="New chat (clears the screen)" aria-label="New chat">
+          <button id="chats-btn" type="button" class="icon" title="Previous chats" aria-label="Previous chats" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
+          <button id="new" type="button" class="icon" title="New chat" aria-label="New chat">
             <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="close" type="button" class="icon" title="Close (Esc)" aria-label="Close">
             <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
         </span>
       </header>
+      <div id="chats" hidden>
+        <div class="chats-head">Previous chats <span class="muted">· ★ keeps a chat forever</span></div>
+        <div id="chat-list" role="list"></div>
+      </div>
       <div id="log" role="log" aria-live="polite">
         <div id="empty" class="empty">
           <b>Hi, I'm Clawd.</b>
@@ -60,9 +66,7 @@
             <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Speak</span></button>
           <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">
             <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg><span>Screen</span></button>
-          <button id="do" type="button" class="tool" title="Fill a form or act on the screen; every step asks you first">
-            <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg><span>Do it</span></button>
-          <button id="control" type="button" class="tool" aria-pressed="false" title="Control screen mode: GNOME asks once; then every request acts on your screen (Super+Shift+X)">
+          <button id="control" type="button" class="tool" aria-pressed="false" title="Control screen: GNOME asks once; then every request acts on your screen and fills forms (Super+Shift+X). Put a web address in the request to use Clawd's own browser instead.">
             <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Control</span></button>
           <span id="shot-chip" hidden>📎 screenshot <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
         </div>

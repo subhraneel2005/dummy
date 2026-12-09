@@ -16,6 +16,7 @@ export interface Settings {
   water: boolean; // hourly drink-water reminder
   pos: { x: number; y: number } | null; // where the mascot was left (window top-left while closed)
   activity: "calm" | "normal" | "lively"; // how often it plays while you use the laptop
+  chatDays: number; // chats not opened for this long are deleted (0 = never); starred chats are kept
 }
 
 const DEFAULTS: Settings = {
@@ -28,6 +29,7 @@ const DEFAULTS: Settings = {
   water: true,
   pos: null,
   activity: "normal",
+  chatDays: 30,
 };
 const settingsFile = () => join(app.getPath("userData"), "companion.json");
 const secretsFile = () => join(app.getPath("userData"), "secrets.json");

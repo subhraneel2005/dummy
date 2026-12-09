@@ -69,6 +69,8 @@ or the panel by its header) and remembers where you left it.
   elements, never as HTML. Earlier questions and answers stay above while the panel is open; closing it or **+**
   clears them from the screen.
 - Enter sends, Shift+Enter adds a line.
+- **Previous chats**: the clock button in the panel's header lists them; click one to continue it, ★ to keep it
+  forever, 🗑 (twice) to delete it.
 - **Memory.** Chats are kept in `~/.local/share/claude-companion/chats/` (one file per chat, mode 600), in the
   redacted form the model saw: placeholders, not your details. Recent turns go with each question; when a chat gets
   long, its older part is summarised by the smallest model after the answer is shown (needs a Gemini key; with agy
@@ -77,8 +79,8 @@ or the panel by its header) and remembers where you left it.
 - **Notes only when needed.** General questions go out with no notes and no vault map. Notes are added when the
   question is about you ("my…", "have I…", a note's name), or when the model answers `NEED_NOTES`. What you say in
   the chat comes first; notes are background.
-- **Models.** With the Gemini API: Flash-Lite for everything (chat, summaries, voice, "Do it" plans). Measured on an
-  8-field form: Flash took 58-62 s per plan (past the 60 s limit, so "Do it" failed), Flash-Lite 1.7 s. A model
+- **Models.** With the Gemini API: Flash-Lite for everything (chat, summaries, voice, form and screen plans). Measured on an
+  8-field form: Flash took 58-62 s per plan (past the 60 s limit, so filling failed), Flash-Lite 1.7 s. A model
   chosen in Setup is used for everything; `COMPANION_PLAN_MODEL` overrides the plan model.
 - **Logs** (timings and counts only, never text): `~/.cache/claude-companion/logs/brain.log` (route, model, seconds,
   tokens) and `act.log` (page snapshot, screenshot, plan, each step, and how long the cards waited for you).
@@ -92,42 +94,32 @@ or the panel by its header) and remembers where you left it.
   personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
 - Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
 
-## Do it: fill forms and act on the screen (you see the whole plan first)
+## Control screen: fill forms and act on the screen
 
-The plan comes first, on one card: every step with the exact value it will type. **Approve all** runs it; steps that
-may submit, send or pay still ask once more. **Step by step** asks for each step; **Cancel** does nothing.
+Turn it on with the panel's **Control** button, the tray or Super+Shift+X. GNOME asks once (turn on **Allow remote
+interaction** and click **Share**); the session stays until you turn Control off or click "Stop sharing" in the top bar.
+While it is on, whatever you type is done on your screen:
 
-Type what you want in the input, then click **🖱 Do it** instead of pressing Enter.
+1. Clawd takes a screenshot and plans **every field it can see** that it has a value for (unknown ones are skipped
+   and listed), plus a scroll if the form continues below.
+2. One card shows the whole plan with the exact values: **Approve all**, **Step by step** or **Cancel**.
+3. It clicks and types, scrolls, looks again and plans the next part, up to 8 times. After **Approve all** the later
+   parts run without new cards; only a step that may submit, send or pay asks again.
+4. The bubble lists what was filled ("Email: …") and what was skipped.
 
-- **A form on a web page**: put the address in the request ("fill the sign-up form at https://… with my details").
-  The page opens in **Clawd's browser**, a window of its own (dummy's embedded browser: separate logins, no
-  file or camera access). Sign in there yourself if the site needs it. Later requests act on the page that is open.
-  The model gets the page's field names (redacted) and replies with `{{key}}` placeholders; `brain.py` fills the
-  values on this computer. Dropdowns are matched by option text, dates and checkboxes are set in code.
-  Only pages in Clawd's browser: your own Firefox or Chrome cannot be filled this way (use the screen instead).
-- **Anything else on the screen** (an app's form, a button): no address in the request and no page open in Clawd's
-  browser. A screenshot of the whole screen goes to the model, which plans clicks, typing and keys. The first step of
-  each plan opens GNOME's remote-control dialog: turn on **Allow remote interaction** and click **Share**. GNOME
-  shows the sharing icon in the top bar until the plan ends. Needs the Gemini API or Claude Code brain (agy is text only).
-- **Every step is its own card**: "Clawd wants to: Fill “Email” with “…”", **Approve** or **Deny (stop)**.
-  The card shows the real value (it stays on this computer). Deny, or 2 minutes without an answer, stops the plan.
-  Clicks on buttons such as Submit, Send or Pay are flagged "⚠ This may submit or send".
+Put a web address in the request ("fill the form at https://…") to use **Clawd's browser** instead: a window of its
+own (separate logins, no file or camera access) where fields are filled directly, not by clicking.
+
+- Values come from your details file through `{{key}}` placeholders, filled on this computer. Screenshots go to the
+  model as they are: anything already on screen (including values typed earlier) is visible to it.
 - Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes.
-  Missing details are skipped and listed ("fill it in your details file").
-- On the screen, typing is allowed only after one of Clawd's own clicks in the same plan, and the mascot hides
-  before each step so the keys go to the app you clicked, not to Clawd.
-- Afterwards the bubble lists what was done and skipped. Nothing about the result is sent back to the model.
+- Typing on the screen only goes into a field Clawd itself just clicked, and Clawd hides while it acts so the keys
+  reach the app underneath. It assumes one monitor.
+- How the screen is controlled: the xdg RemoteDesktop portal (`electron/scripts/remote.py`), which GNOME provides on
+  Wayland: no root, no daemon, nothing installed.
 
-How the screen is controlled: the xdg **RemoteDesktop portal** (`electron/scripts/remote.py`), which GNOME
-provides on Wayland. No root, no daemon, nothing installed, and GNOME asks each time (no saved permission).
-Rejected: `xdotool` (does not reach Wayland windows) and `ydotool` (needs `/dev/uinput` opened to your user or a
-root daemon, which lets any program type anywhere).
-
-Tests:
-```bash
-cd electron && npm run test:act          # form filling on a local test page, guards, plan checks (no real details)
-npm run test:remote-live                 # live: full-screen test window, needs you to allow GNOME's dialog
-```
+Tests: `npm run test:act` (form filling on a local test page, Approve all, and a two-part screen run with stand-ins
+for GNOME's portals; no real details).
 
 ## Idle life and reminders
 
@@ -142,33 +134,22 @@ npm run test:remote-live                 # live: full-screen test window, needs 
 
 ## Tray menu
 
-The tray icon is a small black Clawd (hollow while asleep).
+Only what you use often; everything else is in **Settings…**.
 
 - **Clawd · backend · state**: which brain answers and whether it is ready, working or asleep.
-- **Open Clawd**: opens the panel (same as clicking the mascot or Super+Shift+C).
-- **New chat**: starts a fresh conversation; the old one stays saved.
-- **Speak**: opens the panel and starts the microphone (click Stop or press Super+Shift+V again).
-- **Control screen mode**: GNOME asks once to allow remote control; while it is on, every request is acted out on
-  your screen with a fresh screenshot (see "Do it"). Off ends the session; so does "Stop sharing" in the top bar.
-- **Brain ›**
-  - **Use my notes when a question is about me**: off = Clawd never looks at your vault.
-  - **Free memory now**: stops the model process (it restarts on the next question).
-  - **Restart brain**: if answers hang.
-  - **Setup…**: backend (agy, Claude Code, Gemini API), keys, model and vault folder.
-- **Mascot ›**
-  - **Walk, play and climb walls**: off = it stays where you put it.
-  - **Calm / Normal / Lively**: how often it plays while you use the laptop (about every minute / 6-12 s / 3-6 s).
-    When you are away it slows down, and after 10 minutes it sleeps.
-  - **React to Claude Code**: confetti when a Claude Code turn finishes, waving while Claude waits for you (a
-    question or a permission prompt). Reads only tool names and turn ends from Claude Code's local logs.
-  - **Drink-water reminder (hourly)**.
-  - **Put back in the corner**: if it got lost on another screen.
-- **Data ›** open the saved chats or the logs; **Delete all saved chats…**; **Clear cache…** (the redacted note
-  copy, rebuilt on the next question, and the logs; sign-ins are kept). Both ask first.
-- **Start at login**: writes or removes `~/.config/autostart/desktop-companion.desktop`.
-- **Keyboard shortcuts ›** lists them; **Install them in GNOME** adds them (also: `sh electron/scripts/install-shortcuts.sh`).
+- **Open Clawd · New chat · Speak · Control screen**: the same as the shortcuts and the panel's buttons.
 - **Sleep / Wake up**: Sleep closes the mascot and stops the brain; only the icon stays.
-- **Quit**.
+- **Settings…**: the Setup window (below). **Quit**.
+
+## Settings (Setup window)
+
+- **Brain**: agy, Claude Code or a Gemini API key; model; **Use my notes** (off = the vault is never read); vault folder.
+- **Mascot**: walk, play and climb walls; liveliness Calm / Normal / Lively (about once a minute / every 6-12 s /
+  every 3-6 s while you use the laptop); react to Claude Code (confetti when a turn ends, waving while Claude waits
+  for you); hourly drink-water reminder; put Clawd back in the corner.
+- **Chats and data**: delete chats not opened for 7 / 30 / 90 / 365 days or never (starred chats are never deleted);
+  open the chats or logs folder; delete all chats; clear the cache (redacted note copy and logs; sign-ins are kept).
+- **System**: start at login; install the keyboard shortcuts in GNOME; free memory now; restart brain.
 
 ## Keyboard shortcuts
 
@@ -188,7 +169,7 @@ In the panel: Enter sends, Shift+Enter adds a line, Esc closes.
 
 | What | Where | Kept |
 |---|---|---|
-| Saved chats (redacted: placeholders, not your details) | `~/.local/share/claude-companion/chats/` | 30 days since last use, then deleted |
+| Saved chats (redacted: placeholders, not your details) | `~/.local/share/claude-companion/chats/` | deleted after 30 days unused (Settings: 7/30/90/365/never); starred chats are kept |
 | Redacted copy of your notes | `~/.cache/claude-companion/vault/` | rebuilt when a note changes |
 | Logs (timings and counts, never text) | `~/.cache/claude-companion/logs/` | about 1 MB each, one old file kept |
 | agy / Claude Code sign-in homes | `~/.cache/claude-companion/agy-home`, `claude-home` | until you delete them (that signs you out) |
@@ -222,8 +203,8 @@ Measured idle on one laptop:
 - `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
 - City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
-- Screenshots (📷 and screen “Do it”) and voice recordings go to the model as they are; they cannot be redacted.
-- Screen “Do it” assumes one monitor: click points are measured on a screenshot of the whole screen.
+- Screenshots (📷 Screen and Control screen) and voice recordings go to the model as they are; they cannot be redacted.
+- Control screen assumes one monitor: click points are measured on a screenshot of the whole screen.
 - Clawd cannot check where a screen click landed before it types; the card says what it aims at, you approve it.
 - Claude Code reactions cannot tell when Claude is waiting for your input; the logs do not show it reliably.
 - Codex is not offered as a brain yet: it would need its login copied into the sandbox.

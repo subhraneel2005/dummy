@@ -6,4 +6,5 @@ contextBridge.exposeInMainWorld("setup", {
   browse: () => ipcRenderer.invoke("setup:browse"),
   save: (settings, secret) => ipcRenderer.invoke("setup:save", settings, secret),
   test: () => ipcRenderer.invoke("setup:test"),
+  action: (name) => ipcRenderer.invoke("setup:action", name),
 });

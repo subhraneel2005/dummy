@@ -2,7 +2,6 @@
 // per step. The main process decides what runs; this page only answers the card it was shown.
 const actBox = document.getElementById("act");
 const actText = document.getElementById("act-text");
-const doBtn = document.getElementById("do");
 let actId = null;
 let actShownAt = 0;
 
@@ -40,17 +39,12 @@ document.getElementById("act-yes").addEventListener("click", () => decide(true))
 document.getElementById("act-no").addEventListener("click", () => decide(false));
 actAll.addEventListener("click", () => decide("all"));
 
-doBtn.addEventListener("click", () => doIt());
+// Control screen mode sends every request here (mascot.js); a web address in it uses Clawd's own browser
 async function doIt() {
   if (busy) return;
   const text = input.value.trim();
-  if (!text) return say("Type what to do first, e.g. “fill the form at https://… with my details” or “click Save”.");
+  if (!text) return;
   touch();
-  if (!localStorage.getItem("doWarned")) {
-    localStorage.setItem("doWarned", "1");
-    return say("Heads-up: without a web address, “Do it” sends a screenshot of your whole screen to the model, as it is " +
-      "(personal details on screen are not hidden). Every step still waits for your Approve. Click 🖱 Do it again to go ahead.");
-  }
   archive();
   addUser(text);
   input.value = "";

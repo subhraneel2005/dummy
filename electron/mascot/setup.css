@@ -16,3 +16,13 @@ button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid
 button.primary { background: #c96442; border-color: #c96442; color: #fff; }
 #result { min-height: 1.4em; white-space: pre-wrap; }
 #result.bad { color: #8a2b16; }
+select { font: inherit; padding: 5px 8px; border: 1px solid #cfc6b8; border-radius: 6px; background: #fff; }
+.group { margin: 8px 0; }
+.group-label { display: block; font-weight: 600; margin-bottom: 2px; }
+.opt { display: flex; gap: 8px; align-items: flex-start; margin: 3px 0 3px 4px; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.btns button { padding: 5px 10px; font-size: 13px; }
+small.path { display: block; font-size: 12px; word-break: break-all; margin-top: 4px; }
+.keys { border-collapse: collapse; margin: 6px 0 8px; font-size: 13px; }
+.keys td { padding: 2px 14px 2px 0; }
+kbd { background: #f0ebe3; border: 1px solid #ddd6cb; border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; }

@@ -32,6 +32,11 @@ function collect() {
     vault: $("vault").value,
     useNotes: $("useNotes").checked,
     reactClaude: $("reactClaude").checked,
+    roam: $("roam").checked,
+    water: $("water").checked,
+    activity: document.querySelector('input[name="activity"]:checked')?.value ?? "normal",
+    chatDays: Number($("chatDays").value),
+    autostart: $("autostart").checked,
   };
 }
 
@@ -54,6 +59,14 @@ async function load() {
   $("vault").value = settings.vault;
   $("useNotes").checked = settings.useNotes;
   $("reactClaude").checked = settings.reactClaude;
+  $("roam").checked = settings.roam;
+  $("water").checked = settings.water;
+  $("autostart").checked = !!data.autostart;
+  $("chatDays").value = String(settings.chatDays);
+  const act = document.querySelector(`input[name="activity"][value="${settings.activity}"]`) ?? document.querySelector('input[name="activity"][value="normal"]');
+  act.checked = true;
+  $("path-chats").textContent = data.paths?.chats ?? "";
+  $("path-logs").textContent = data.paths?.logs ?? "";
   if (status.error) say("Could not check the backends: " + status.error, true);
   else {
     badge("st-agy", !status.agy.installed ? "not installed" : status.agy.signed_in ? "ready" : "not signed in: run agy once", status.agy.installed && status.agy.signed_in);
@@ -81,4 +94,9 @@ $("test").addEventListener("click", async () => {
   if (!r || r.error) return say("Test failed: " + (r?.error ?? "no reply"), true);
   say(`Works: answered in ${r.seconds.toFixed(1)} s.`);
 });
+document.querySelectorAll("button[data-action]").forEach((btn) => btn.addEventListener("click", async () => {
+  const r = await window.setup.action(btn.dataset.action);
+  if (!r || r.error) return say(r?.error ?? "No reply.", true);
+  say(r.message ?? "Done.");
+}));
 load();

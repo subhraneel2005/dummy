@@ -86,6 +86,34 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   check("overview card lists every step with its value", cards[0].includes("1. Fill") && cards[0].includes("Test Person") && cards[0].includes("asks again"), cards[0]);
   check("approve all: no card per fill, the submit still asked", cards.length === 2 && cards[1].includes("Submit"), JSON.stringify(cards));
   check("approve all: fills done, submit not run", r2.done.length === 3 && browser.pageInfo().title === "Test form", JSON.stringify(r2));
+
+  // the screen: plan what is visible, scroll, look again; one "Approve all" covers every pass
+  const plans = [
+    { say: "Filling what I can see.", more: true, actions: [{ do: "click", x: 400, y: 300, what: "Email" }, { do: "type", text: "{{name.full}}" },
+      { do: "scroll", x: 500, y: 600, amount: 5 }] },
+    { say: "", more: false, actions: [{ do: "click", x: 400, y: 500, what: "City" }, { do: "type", text: "{{address.country}}" }] },
+  ];
+  const asked = [];
+  const screenRequest = async (msg) => {
+    asked.push(msg.done ?? null);
+    const raw = JSON.stringify(plans[asked.length - 1] ?? { actions: [] });
+    const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(here, "..", "..", "pii"))}); import brain
+d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"])))`;
+    return JSON.parse(execFileSync("python3", ["-I", "-c", py], { input: JSON.stringify({ raw, store: STORE }) }));
+  };
+  const scr = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
+  await scr.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = [];
+    window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() => window.companion.actDecide(id, opts.overview ? "all" : true), 20)));
+  </script>`));
+  registerAct(() => scr);
+  const { fakeSent, closePageWindow } = await import("../dist/companion-act.js");
+  await closePageWindow();
+  const r3 = await act("fill all the fields on the screen", { request: screenRequest, mascot: () => scr });
+  const scrCards = await scr.webContents.executeJavaScript("window.cards");
+  check("screen: two passes, one card", asked.length === 2 && scrCards.length === 1, JSON.stringify({ asked, scrCards }));
+  check("screen: the second look knows what is filled", JSON.stringify(asked[1]) === JSON.stringify(["Email"]), JSON.stringify(asked));
+  check("screen: clicked, typed and scrolled", JSON.stringify(fakeSent.map((m) => Object.keys(m)[0])) === JSON.stringify(["click", "type", "scroll", "click", "type"]), JSON.stringify(fakeSent));
+  check("screen: summary pairs field and value", JSON.stringify(r3.done) === JSON.stringify(["Email: Test Person", "City: India"]), JSON.stringify(r3));
   server.close();
 }
 
