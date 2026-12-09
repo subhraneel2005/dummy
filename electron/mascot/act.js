@@ -22,7 +22,7 @@ function decide(yes) {
   window.companion.actDecide(actId, yes);
   actId = null;
   actBox.hidden = true;
-  if (yes) say("Working…");
+  if (yes) thinking("Working");
   Mascot.set(art, "think");
 }
 document.getElementById("act-yes").addEventListener("click", () => decide(true));
@@ -38,23 +38,25 @@ doBtn.addEventListener("click", async () => {
     return say("Heads-up: without a web address, “Do it” sends a screenshot of your whole screen to the model, as it is " +
       "(personal details on screen are not hidden). Every step still waits for your Approve. Click 🖱 Do it again to go ahead.");
   }
-  busy = true;
+  archive();
+  addUser(text);
+  input.value = "";
+  setBusy(true);
   Mascot.set(art, "think");
   showFiles([]);
   actions.hidden = true;
-  say("Planning…");
+  thinking("Planning");
   const r = await window.companion.act(text);
-  busy = false;
+  setBusy(false);
   actBox.hidden = true;
   if (r.error) {
+    if (!input.value) input.value = text; // easy to retry
     Mascot.set(art, "sad");
-    say(r.error);
+    say(r.error, "error");
     setTimeout(() => art.dataset.state === "sad" && rest(), 4000);
     return;
   }
   input.value = "";
-  rest();
-  Mascot.play(art, "hop");
-  say([r.say, r.done.length ? "Done:\n• " + r.done.join("\n• ") : "Nothing done.",
-    r.skipped.length ? "Skipped:\n• " + r.skipped.join("\n• ") : ""].filter(Boolean).join("\n\n"));
+  speak([r.say, r.done.length ? "**Done**\n- " + r.done.join("\n- ") : "Nothing done.",
+    r.skipped.length ? "**Skipped**\n- " + r.skipped.join("\n- ") : ""].filter(Boolean).join("\n\n"));
 });

@@ -1,15 +1,26 @@
-const mascot = document.getElementById("mascot");
-const art = document.getElementById("art");
-const form = document.getElementById("form");
-const input = document.getElementById("input");
-const bubble = document.getElementById("bubble");
-const filesBox = document.getElementById("files");
-const actions = document.getElementById("actions");
-const micBtn = document.getElementById("mic");
-const shotBtn = document.getElementById("shot");
-const shotChip = document.getElementById("shot-chip");
-const speakBtn = document.getElementById("speak");
+// The mascot page: the panel (conversation, input, cards), idle life and reminders. act.js runs after this file
+// and uses its globals (busy, setBusy, form, input, bubble, say, thinking, speak, setOpen, rest, touch, showFiles,
+// actions, art), so keep those names.
+const $ = (id) => document.getElementById(id);
+const stage = $("stage");
+const panel = $("panel");
+const log = $("log");
+const empty = $("empty");
+const mascot = $("mascot");
+const art = $("art");
+const form = $("form");
+const input = $("input");
+const sendBtn = $("send");
+const bubble = $("bubble"); // the newest answer; earlier ones move above it
+const filesBox = $("files");
+const actions = $("actions");
+const micBtn = $("mic");
+const shotBtn = $("shot");
+const shotChip = $("shot-chip");
+const speakBtn = $("speak");
+const remindBox = $("remind");
 const SLEEP_AFTER = 10 * 60 * 1000; // asleep: no walking, no eye-follow, near-zero CPU
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 Mascot.mount(art);
 
@@ -24,9 +35,16 @@ if (window.gsap) {
 // the main process polls the cursor only while the mascot is awake
 new MutationObserver(() => window.companion.setAsleep(art.dataset.state === "sleep"))
   .observe(art, { attributes: true, attributeFilter: ["data-state"] });
+
 let busy = false;
 let lastUse = Date.now();
 let typing = 0;
+
+function setBusy(value) {
+  busy = value;
+  document.body.classList.toggle("busy", value);
+  sendBtn.disabled = value;
+}
 
 function rest() {
   if (!busy) Mascot.set(art, form.hidden ? "idle" : "listen");
@@ -38,6 +56,75 @@ function touch() {
     rest();
     Mascot.play(art, "hop"); // waking up: a small stretch-jump
   }
+}
+
+// ---------- window size: exactly what is drawn, so the empty corners never block clicks on the desktop ----------
+let mascotBox = null; // where the mascot is drawn, for the eyes
+let fitQueued = false;
+function fitWindow() {
+  if (fitQueued) return;
+  fitQueued = true;
+  requestAnimationFrame(() => {
+    fitQueued = false;
+    window.companion.fit(stage.offsetWidth, stage.offsetHeight, !panel.hidden, !form.hidden);
+    mascotBox = art.getBoundingClientRect();
+  });
+}
+new ResizeObserver(fitWindow).observe(stage);
+window.companion.onAnchor((h, v) => {
+  document.body.dataset.h = h;
+  document.body.dataset.v = v;
+  fitWindow();
+});
+
+// the panel shows while the input or a card is open; with only a card it is compact (no header or chat)
+let leaveTimer = 0;
+function syncPanel() {
+  const want = !form.hidden || !remindBox.hidden || !$("act").hidden;
+  panel.classList.toggle("compact", form.hidden);
+  if (want) {
+    clearTimeout(leaveTimer);
+    panel.classList.remove("leaving");
+    panel.hidden = false;
+  } else if (!panel.hidden && !panel.classList.contains("leaving")) {
+    panel.classList.add("leaving"); // fade out first, then the window shrinks
+    leaveTimer = setTimeout(() => {
+      panel.hidden = true;
+      panel.classList.remove("leaving");
+    }, REDUCED ? 0 : 130);
+  }
+  fitWindow();
+}
+for (const el of [form, remindBox, $("act")]) new MutationObserver(syncPanel).observe(el, { attributes: true, attributeFilter: ["hidden"] });
+
+// ---------- the conversation (display only, cleared when the panel closes: answers can hold personal details) ----------
+function scrollDown() {
+  log.scrollTop = log.scrollHeight;
+}
+function updateEmpty() {
+  empty.hidden = Boolean(log.querySelector(".msg:not([hidden])"));
+}
+// the finished answer moves up into the history; the bubble is reused for the next one
+function archive() {
+  if (bubble.hidden || !bubble.classList.contains("answer")) return;
+  const old = document.createElement("div");
+  old.className = "msg bot old";
+  old.append(...bubble.childNodes); // moved, not copied: links keep their click handlers
+  log.insertBefore(old, bubble);
+}
+function addUser(text) {
+  const el = document.createElement("div");
+  el.className = "msg user";
+  el.textContent = text;
+  log.insertBefore(el, bubble);
+  updateEmpty();
+}
+function clearChat() {
+  typing++;
+  log.querySelectorAll(".msg:not(#bubble)").forEach((el) => el.remove());
+  bubble.replaceChildren();
+  bubble.hidden = filesBox.hidden = actions.hidden = true;
+  updateEmpty();
 }
 
 // notes the answer names, as file icons: drag one into another app, or click to open it
@@ -57,41 +144,58 @@ function showFiles(names) {
 }
 
 function setOpen(open) {
-  if (open || remindBox.hidden) window.companion.setOpen(open); // a reminder card on screen keeps the room it needs
   form.hidden = !open;
   rest();
 }
 
 function toggle() {
   touch();
-  setOpen(form.hidden);
-  if (form.hidden) bubble.hidden = filesBox.hidden = actions.hidden = true; // closing also clears filled-in details from the screen
-  else input.focus();
+  const opening = form.hidden;
+  setOpen(opening);
+  if (opening) {
+    input.focus();
+    scrollDown();
+  } else clearChat(); // closing also clears filled-in details from the screen
 }
 
-function say(text) {
+// a short line in the bubble: kind is "status" (muted) or "error"
+function say(text, kind = "status") {
   if (form.hidden) setOpen(true);
+  typing++;
   bubble.hidden = false;
-  bubble.textContent = text; // textContent: a model reply is never run as HTML
+  bubble.className = "msg bot " + kind;
+  bubble.textContent = text; // textContent: model text is never run as HTML
+  updateEmpty();
+  scrollDown();
 }
 
-// the answer types out over at most ~1.2 s while the mouth moves, then a happy hop
+// three bouncing dots (and an optional word) while the model works
+function thinking(label = "") {
+  say("");
+  const dots = document.createElement("span");
+  dots.className = "dots";
+  dots.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+  bubble.append(dots);
+  if (label) bubble.append(" " + label);
+}
+
+// an answer: Markdown, fading in block by block while the mouth moves, then a happy hop
 function speak(text) {
+  if (form.hidden) setOpen(true);
   const id = ++typing;
-  const step = Math.max(2, Math.ceil(text.length / 70));
-  let shown = 0;
-  Mascot.set(art, "talk");
   bubble.hidden = false;
-  const tick = () => {
+  bubble.className = "msg bot answer";
+  bubble.replaceChildren(Md.render(text));
+  bubble.firstChild.classList.toggle("reveal", !REDUCED);
+  updateEmpty();
+  // short answers: show everything (buttons too); long ones: start reading at the top of the answer
+  log.scrollTop = log.scrollHeight - bubble.offsetTop <= log.clientHeight ? log.scrollHeight : bubble.offsetTop - 8;
+  Mascot.set(art, "talk");
+  setTimeout(() => {
     if (id !== typing) return;
-    shown = Math.min(text.length, shown + step);
-    bubble.textContent = text.slice(0, shown);
-    if (shown < text.length) return requestAnimationFrame(tick);
     rest();
     Mascot.play(art, "hop");
-  };
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) shown = text.length;
-  tick();
+  }, REDUCED ? 0 : Math.min(2600, 500 + text.length * 6));
 }
 
 // Petting, after malzinger/clawd-pet (MIT): a double-click is a pet and gets a happy jump;
@@ -111,12 +215,30 @@ mascot.addEventListener("dblclick", () => {
   const now = Date.now();
   pets = pets.filter((t) => now - t < PET_WINDOW_MS).concat(now);
   if (!busy) Mascot.play(art, pets.length >= PET_SPAM ? "annoyed" : "hop", 900);
-});mascot.addEventListener("pointerenter", touch);
+});
+mascot.addEventListener("pointerenter", touch);
 window.companion.onToggle(toggle);
-window.companion.onLook((dx, dy) => art.dataset.state !== "sleep" && Mascot.look(art, dx, dy));
+window.companion.onLook((x, y) => {
+  if (art.dataset.state === "sleep" || !mascotBox) return;
+  const clamp = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 5) / 5;
+  Mascot.look(art, clamp((x - mascotBox.left - mascotBox.width / 2) / 400), clamp((y - mascotBox.top - mascotBox.height / 2) / 400));
+});
+$("close").addEventListener("click", () => !form.hidden && toggle());
+$("new").addEventListener("click", () => {
+  if (busy) return;
+  clearChat();
+  input.focus();
+});
 document.addEventListener("keydown", (e) => {
   touch();
   if (e.key === "Escape" && !form.hidden) toggle();
+});
+// Enter sends, Shift+Enter makes a new line
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    form.requestSubmit();
+  }
 });
 
 // Claude Code activity (only when "React to Claude Code" is on): reading -> looks around, editing -> busy
@@ -140,7 +262,7 @@ window.companion.onClaude((mood) => {
 // idle life, every 20-40 s: a stroll along the bottom of the screen (sometimes to an edge, where it plays),
 // or a fidget in place; asleep after 10 min without use
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-const free = () => !busy && form.hidden && remindBox.hidden && art.dataset.state === "idle";
+const free = () => !busy && panel.hidden && art.dataset.state === "idle";
 let walkingUntil = 0;
 async function stroll() {
   const walk = await window.companion.stroll(); // null when walking is off or there is no room
@@ -161,12 +283,10 @@ async function stroll() {
 })();
 
 // ---------- reminders: Clawd waves to call you, then shows a small card ----------
-const remindBox = document.getElementById("remind");
 window.companion.onRemind((kind) => {
   if (kind !== "water" || !remindBox.hidden) return;
   touch();
-  if (form.hidden) window.companion.expand(true); // room for the card, without starting the model
-  document.getElementById("remind-text").textContent = pick([
+  $("remind-text").textContent = pick([
     "Time for a glass of water 💧", "Hydration check! Drink some water.", "Water break: a few sips?"]);
   remindBox.hidden = false;
   if (!busy) Mascot.play(art, "wave", 1200);
@@ -174,50 +294,51 @@ window.companion.onRemind((kind) => {
 function closeRemind(later) {
   remindBox.hidden = true;
   window.companion.reminded(later);
-  if (form.hidden) window.companion.expand(false);
 }
-document.getElementById("remind-done").addEventListener("click", () => {
+$("remind-done").addEventListener("click", () => {
   closeRemind(false);
   if (busy) return;
   Mascot.play(art, "drink", 2400);
   setTimeout(() => free() && Mascot.play(art, "celebrate", 1200), 2500); // confetti for drinking up
 });
-document.getElementById("remind-later").addEventListener("click", () => closeRemind(true));
+$("remind-later").addEventListener("click", () => closeRemind(true));
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const question = input.value.trim();
   if (!question || busy) return;
   touch();
-  busy = true;
-  typing++;
+  archive();
+  addUser(question);
+  input.value = "";
+  setBusy(true);
   Mascot.set(art, "think");
   showFiles([]);
   actions.hidden = true;
   shotChip.hidden = true; // the screenshot goes with this question
-  say("Thinking…");
+  thinking();
   const reply = await window.companion.ask(question);
-  busy = false;
+  setBusy(false);
   lastUse = Date.now();
   if (reply.error) {
+    if (!input.value) input.value = question; // easy to retry
     Mascot.set(art, "sad");
-    say(reply.error);
+    say(reply.error, "error");
     setTimeout(() => art.dataset.state === "sad" && rest(), 4000);
     return;
   }
-  input.value = "";
+  const missing = reply.missing?.length ? `\n\n*Not in your details file: ${reply.missing.join(", ")}*` : "";
   showFiles(reply.files ?? []);
-  const missing = reply.missing?.length ? `\n\nNot in your details file: ${reply.missing.join(", ")}` : "";
-  speak(reply.answer + missing);
   actions.hidden = false;
   speakBtn.textContent = "Read aloud";
+  speak((reply.answer || "(no answer)") + missing);
 });
 
 // ---------- copy and read aloud (local speech-dispatcher: nothing leaves the laptop) ----------
-document.getElementById("copy").addEventListener("click", (e) => {
+$("copy").addEventListener("click", (e) => {
   window.companion.copy();
-  e.currentTarget.textContent = "Copied";
-  setTimeout(() => (document.getElementById("copy").textContent = "Copy"), 1200);
+  e.currentTarget.textContent = "Copied ✓";
+  setTimeout(() => ($("copy").textContent = "Copy"), 1200);
 });
 speakBtn.addEventListener("click", async () => {
   speakBtn.textContent = (await window.companion.speak()) ? "Stop" : "Read aloud";
@@ -230,15 +351,15 @@ shotBtn.addEventListener("click", async () => {
   touch();
   if (!localStorage.getItem("shotWarned")) {
     localStorage.setItem("shotWarned", "1");
-    say("Heads-up: a screenshot is sent to the model as it is. Personal details on screen are not hidden. Click 📷 again to go ahead.");
+    say("Heads-up: a screenshot is sent to the model as it is. Personal details on screen are not hidden. Click Screen again to go ahead.");
     return;
   }
   const r = await window.companion.screenshot();
-  if (r.error) return say(r.error);
+  if (r.error) return say(r.error, "error");
   shotChip.hidden = false;
   input.focus();
 });
-document.getElementById("shot-x").addEventListener("click", () => {
+$("shot-x").addEventListener("click", () => {
   window.companion.clearShot();
   shotChip.hidden = true;
 });
@@ -246,14 +367,14 @@ document.getElementById("shot-x").addEventListener("click", () => {
 // ---------- voice: record, Gemini writes it down, then it is asked like a typed question ----------
 let recorder = null;
 micBtn.addEventListener("click", async () => {
-  if (busy) return;
+  if (busy && !recorder) return;
   touch();
   if (recorder) return recorder.stop();
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
-    return say("No microphone available (or access was refused).");
+    return say("No microphone available (or access was refused).", "error");
   }
   const chunks = [];
   recorder = new MediaRecorder(stream);
@@ -264,26 +385,26 @@ micBtn.addEventListener("click", async () => {
     stream.getTracks().forEach((t) => t.stop());
     recorder = null;
     micBtn.classList.remove("live");
-    micBtn.textContent = "🎤 Speak";
-    busy = true;
+    micBtn.querySelector("span").textContent = "Speak";
+    setBusy(true);
     Mascot.set(art, "think");
-    say("Listening back…");
+    thinking("Listening back");
     let r;
     try {
       r = await window.companion.transcribe(await toWav16k(new Blob(chunks)));
     } catch {
       r = { error: "Could not read the recording." };
     }
-    busy = false;
+    setBusy(false);
     rest();
-    if (r.error) return say(r.error);
+    if (r.error) return say(r.error, "error");
     if (!r.text?.trim()) return say("I didn't hear anything.");
     input.value = r.text.trim();
     form.requestSubmit();
   };
   recorder.start();
   micBtn.classList.add("live");
-  micBtn.textContent = "■ Stop";
+  micBtn.querySelector("span").textContent = "Stop";
   Mascot.set(art, "listen");
   say("Listening… click Stop when done.");
 });

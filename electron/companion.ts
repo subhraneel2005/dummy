@@ -1,7 +1,8 @@
 // Floating mascot + tray + setup. Talks only to pii/brain.py, which does the redaction and the sandboxing.
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
 import { act, registerAct } from "./companion-act.js";
@@ -12,8 +13,7 @@ import {
 const assets = join(import.meta.dirname, "..", "mascot");
 const brain = join(import.meta.dirname, "..", "..", "pii", "brain.py");
 const screenshotScript = join(import.meta.dirname, "..", "scripts", "screenshot.py");
-const CLOSED = { width: 130, height: 120 };
-const OPEN = { width: 360, height: 460 };
+const CLOSED = { width: 132, height: 124 }; // first paint only: the page then sizes the window to what it draws
 const BACKEND_NAMES: Record<Backend, string> = { agy: "agy", claude: "Claude Code", "gemini-api": "Gemini API" };
 
 app.setName("desktop-companion");
@@ -47,13 +47,26 @@ function vaultReal() {
 
 // ---------- windows ----------
 
+// keep a rectangle inside the work area of the display it is (mostly) on
+function clampToScreen(r: Electron.Rectangle): Electron.Rectangle {
+  const wa = screen.getDisplayMatching(r).workArea;
+  const width = Math.min(r.width, wa.width), height = Math.min(r.height, wa.height);
+  return {
+    width, height,
+    x: Math.round(Math.min(Math.max(r.x, wa.x), wa.x + wa.width - width)),
+    y: Math.round(Math.min(Math.max(r.y, wa.y), wa.y + wa.height - height)),
+  };
+}
+
 function createWindow() {
   const { workArea } = screen.getPrimaryDisplay();
   const size = CLOSED;
+  const start = clampToScreen(settings.pos
+    ? { ...size, ...settings.pos }
+    : { ...size, x: workArea.x + workArea.width - size.width - 16, y: workArea.y + workArea.height - size.height - 16 });
+  panelOpen = false;
   win = new BrowserWindow({
-    ...size,
-    x: workArea.x + workArea.width - size.width - 16,
-    y: workArea.y + workArea.height - size.height - 16,
+    ...start,
     frame: false,
     transparent: true,
     resizable: true, // Linux refuses setBounds on fixed windows
@@ -66,6 +79,8 @@ function createWindow() {
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.loadFile(join(assets, "index.html"));
   win.once("ready-to-show", () => on && win?.showInactive());
+  win.webContents.on("did-finish-load", sendAnchor);
+  win.on("move", onMoved);
   win.on("show", () => {
     win?.setVisibleOnAllWorkspaces(true); // else it stays on its first workspace; GNOME ignores it before the window is shown
     updatePolling();
@@ -102,14 +117,58 @@ function openSetup() {
   });
 }
 
-// A transparent window still swallows clicks, so keep it no bigger than what is drawn.
-function resize(open: boolean, warm = true) {
+// ---------- size and place: a transparent window still swallows clicks, so it is never bigger than what is drawn ----------
+// The page measures what it draws and asks for exactly that. The mascot's own corner stays put: the window grows away
+// from the nearest screen edges (up and left from the bottom-right, down and right from the top-left, and so on).
+let panelOpen = false; // anything besides the mascot on screen (input, reminder, approval card)
+let anchor = { h: "right", v: "bottom" };
+
+function computeAnchor() {
   if (!win) return;
-  stopWalk();
-  const now = win.getBounds();
-  const size = open ? OPEN : CLOSED;
-  win.setBounds({ ...size, x: now.x + now.width - size.width, y: now.y + now.height - size.height });
-  if (open && warm) send({ warm: true }); // start the model while the question is being typed
+  const b = win.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  anchor = {
+    h: b.x + b.width / 2 < wa.x + wa.width / 2 ? "left" : "right",
+    v: b.y + b.height / 2 < wa.y + wa.height / 2 ? "top" : "bottom",
+  };
+}
+function sendAnchor() {
+  computeAnchor();
+  win?.webContents.send("anchor", anchor.h, anchor.v);
+}
+
+function fit(width: number, height: number, open: boolean, form: boolean) {
+  if (!win) return;
+  if (open) stopWalk();
+  if (!panelOpen && open) sendAnchor(); // the side is chosen when the panel opens, never while it is open
+  const wasForm = formOpen;
+  panelOpen = open;
+  formOpen = form;
+  if (form && !wasForm) send({ warm: true }); // start the model while the question is being typed
+  const b = win.getBounds();
+  const w = Math.ceil(width), h = Math.ceil(height);
+  if (w === b.width && h === b.height) return;
+  win.setBounds(clampToScreen({
+    width: w, height: h,
+    x: anchor.h === "right" ? b.x + b.width - w : b.x,
+    y: anchor.v === "bottom" ? b.y + b.height - h : b.y,
+  }));
+}
+let formOpen = false;
+
+// remember where the mascot was left; the side it faces follows it (only while closed: never flip an open panel)
+let moveTimer: NodeJS.Timeout | null = null;
+function onMoved() {
+  if (moveTimer) clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => {
+    if (!win || panelOpen || walkTimer) return;
+    sendAnchor();
+    const { x, y } = win.getBounds();
+    if (settings.pos?.x !== x || settings.pos?.y !== y) {
+      settings = { ...settings, pos: { x, y } };
+      saveSettings(settings);
+    }
+  }, 400);
 }
 
 // ---------- walking: the window slides along the screen while the page plays the walk ----------
@@ -124,7 +183,7 @@ function stopWalk() {
 function stroll() {
   if (!win || walkTimer || !settings.roam) return null;
   const b = win.getBounds();
-  if (b.width !== CLOSED.width) return null; // the input or a reminder is open
+  if (panelOpen) return null; // the input or a card is open
   const wa = screen.getDisplayMatching(b).workArea;
   const minX = wa.x, maxX = wa.x + wa.width - b.width;
   const edge = Math.random() < 0.4; // sometimes off to a screen edge to play there
@@ -136,8 +195,12 @@ function stroll() {
   walkTimer = setInterval(() => {
     if (!win) return stopWalk();
     const t = Math.min(1, (Date.now() - start) / ms);
-    win.setPosition(Math.round(b.x + dist * t), win.getBounds().y);
-    if (t >= 1) stopWalk();
+    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in and out: no lurch at start or stop
+    win.setPosition(Math.round(b.x + dist * e), win.getBounds().y);
+    if (t >= 1) {
+      stopWalk();
+      onMoved();
+    }
   }, 33);
   return { dir: dist < 0 ? "left" : "right", ms, edge };
 }
@@ -164,11 +227,9 @@ function followCursor() {
   if (!win) return;
   const cursor = screen.getCursorScreenPoint();
   const b = win.getBounds();
-  // rounded to steps of 0.2 (half a pixel of eye travel), so small mouse moves send nothing
-  const clamp = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 5) / 5;
-  const dx = clamp((cursor.x - (b.x + b.width - 56)) / 400); // mascot centre: 56 px in from the corner
-  const dy = clamp((cursor.y - (b.y + b.height - 56)) / 400);
-  const look = `${dx.toFixed(2)},${dy.toFixed(2)}`;
+  // in steps of 8 px, so small mouse moves send nothing; the page turns it into an eye direction
+  const dx = Math.round((cursor.x - b.x) / 8) * 8, dy = Math.round((cursor.y - b.y) / 8) * 8;
+  const look = `${dx},${dy}`;
   if (look !== lastLook) win.webContents.send("look", dx, dy);
   lastLook = look;
 }
@@ -318,6 +379,22 @@ function applySettings(next: Settings) {
   buildMenu();
 }
 
+// ---------- start at login: a standard XDG autostart entry, written or removed from the tray ----------
+const autostartFile = join(homedir(), ".config", "autostart", "desktop-companion.desktop");
+function setAutostart(enable: boolean) {
+  try {
+    if (!enable) return existsSync(autostartFile) && unlinkSync(autostartFile);
+    mkdirSync(join(homedir(), ".config", "autostart"), { recursive: true });
+    const script = join(import.meta.dirname, "..", "scripts", "companion.sh");
+    writeFileSync(autostartFile, [
+      "[Desktop Entry]", "Type=Application", "Name=Desktop Companion", "Comment=Clawd, the desktop companion",
+      `Exec=sh "${script.replace(/(["`$\\])/g, "\\$1")}"`, "X-GNOME-Autostart-enabled=true", "X-GNOME-Autostart-Delay=5", "",
+    ].join("\n"));
+  } catch (e) {
+    dialog.showErrorBox("Start at login", (e as Error).message);
+  }
+}
+
 // ---------- tray ----------
 
 function setOn(next: boolean) {
@@ -355,6 +432,9 @@ function buildMenu() {
         click: () => applySettings({ ...settings, roam: !settings.roam }) },
       { label: "Drink-water reminder (hourly)", type: "checkbox", checked: settings.water,
         click: () => applySettings({ ...settings, water: !settings.water }) },
+      { label: "Start at login", type: "checkbox", checked: existsSync(autostartFile),
+        click: (item) => { setAutostart(item.checked); buildMenu(); } },
+      { type: "separator" },
       { label: "Free memory now (stop the model)", enabled: on && Boolean(brainProc), click: () => send({ sleep: true }) },
       { label: "Restart brain", enabled: on, click: () => { stopBrain(); startBrain(); } },
       { label: "Setup…", click: openSetup },
@@ -392,7 +472,18 @@ function brainStatus(): Promise<unknown> {
 }
 
 function registerIpc() {
-  ipcMain.on("companion:open", (_event, open: unknown) => resize(open === true));
+  ipcMain.on("companion:fit", (event, w: unknown, h: unknown, open: unknown, form: unknown) => {
+    if (!win || event.sender !== win.webContents || typeof w !== "number" || typeof h !== "number") return;
+    if (!(w > 0 && w < 2000 && h > 0 && h < 2000)) return;
+    fit(w, h, open === true, form === true);
+  });
+  // links in answers: https only, opened in the default browser (the page itself never navigates)
+  ipcMain.on("companion:open-link", (_event, url: unknown) => {
+    if (typeof url !== "string" || url.length > 2000) return;
+    try {
+      if (new URL(url).protocol === "https:") shell.openExternal(url);
+    } catch {}
+  });
   ipcMain.on("companion:asleep", (_event, value: unknown) => {
     asleep = value === true;
     updatePolling();
@@ -462,7 +553,6 @@ function registerIpc() {
     }
   });
   ipcMain.handle("companion:stroll", () => stroll());
-  ipcMain.on("companion:expand", (_event, open: unknown) => resize(open === true, false)); // reminder card, no model
   ipcMain.on("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
   ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   ipcMain.handle("companion:speak", () => speak(lastAnswer));
@@ -503,6 +593,7 @@ function registerIpc() {
       reactClaude: r.reactClaude === true,
       roam: settings.roam, // tray-only settings stay as they are
       water: settings.water,
+      pos: settings.pos,
     });
     return { ok: true };
   });
@@ -539,6 +630,7 @@ if (!app.requestSingleInstanceLock()) {
     if (speaker) speak("");
     stopBrain();
   });
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => app.quit());
   registerIpc();
   app.whenReady().then(() => {
     if (isFirstRun() || process.argv.includes("--setup")) {

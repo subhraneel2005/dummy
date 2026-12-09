@@ -14,6 +14,7 @@ export interface Settings {
   reactClaude: boolean; // mirror Claude Code activity; reads tool names from its local logs
   roam: boolean; // walks along the bottom of the screen and plays at the edges when idle
   water: boolean; // hourly drink-water reminder
+  pos: { x: number; y: number } | null; // where the mascot was left (window top-left while closed)
 }
 
 const DEFAULTS: Settings = {
@@ -24,6 +25,7 @@ const DEFAULTS: Settings = {
   reactClaude: false,
   roam: true,
   water: true,
+  pos: null,
 };
 const settingsFile = () => join(app.getPath("userData"), "companion.json");
 const secretsFile = () => join(app.getPath("userData"), "secrets.json");

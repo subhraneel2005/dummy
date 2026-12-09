@@ -2,7 +2,9 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("companion", {
   ask: (question) => ipcRenderer.invoke("companion:ask", question),
-  setOpen: (open) => ipcRenderer.send("companion:open", open),
+  fit: (w, h, open, form) => ipcRenderer.send("companion:fit", w, h, open, form),
+  onAnchor: (handler) => ipcRenderer.on("anchor", (_event, h, v) => handler(h, v)),
+  openLink: (url) => ipcRenderer.send("companion:open-link", url),
   onToggle: (handler) => ipcRenderer.on("toggle-input", () => handler()),
   drag: (i) => ipcRenderer.send("companion:drag", i),
   showFile: (i) => ipcRenderer.send("companion:show-file", i),
@@ -15,7 +17,6 @@ contextBridge.exposeInMainWorld("companion", {
   speak: () => ipcRenderer.invoke("companion:speak"),
   onSpeaking: (handler) => ipcRenderer.on("speaking", (_event, on) => handler(on)),
   stroll: () => ipcRenderer.invoke("companion:stroll"),
-  expand: (open) => ipcRenderer.send("companion:expand", open),
   reminded: (later) => ipcRenderer.send("companion:reminded", later),
   onRemind: (handler) => ipcRenderer.on("remind", (_event, kind) => handler(kind)),
   act: (text) => ipcRenderer.invoke("companion:act", text),

@@ -6,70 +6,79 @@
 <title>Companion</title>
 <link rel="stylesheet" href="art.css">
 <link rel="stylesheet" href="claude/claude-art.css">
-<style>
-  html, body { margin: 0; height: 100%; background: transparent; font: 14px system-ui, sans-serif; overflow: hidden; }
-  body { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; gap: 8px; padding: 8px; box-sizing: border-box; }
-  .card { background: #17232b; color: #eef6f5; border: 1px solid #2f4750; border-radius: 12px; padding: 10px 12px; width: 100%; box-sizing: border-box; }
-  #bubble { max-height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-  #input { width: 100%; box-sizing: border-box; background: #0f181e; color: inherit; border: 1px solid #2f4750; border-radius: 8px; padding: 8px; font: inherit; }
-  [hidden] { display: none !important; }
-  #files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; width: 100%; }
-  .file { display: flex; align-items: center; gap: 6px; max-width: 100%; background: #17232b; color: #eef6f5; border: 1px solid #2f4750; border-radius: 8px; padding: 5px 9px; font: inherit; cursor: grab; }
-  .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .file::before { content: ""; flex: none; width: 12px; height: 15px; border-radius: 2px; background: linear-gradient(135deg, #eef6f5 70%, #9fb7b5 70%); }
-  #mascot { background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
-  #drag { -webkit-app-region: drag; cursor: move; color: #5f8b8a; user-select: none; }
-  .row { display: flex; align-items: flex-end; gap: 2px; }
-  .tools, #actions { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
-  #actions { justify-content: flex-end; width: 100%; margin: 0; }
-  .tool { background: #0f181e; color: #eef6f5; border: 1px solid #2f4750; border-radius: 7px; padding: 3px 9px; font: inherit; cursor: pointer; }
-  .tool:hover { border-color: #5f8b8a; }
-  .tool.live { background: #8a2b16; border-color: #c96442; }
-  #shot-chip { font-size: 12px; color: #9fb7b5; }
-  #shot-chip button { background: none; border: 0; color: inherit; cursor: pointer; }
-</style>
+<link rel="stylesheet" href="panel.css">
 </head>
-<body>
-  <div id="bubble" class="card" role="status" aria-live="polite" hidden></div>
-  <div id="files" hidden></div>
-  <div id="actions" hidden>
-    <button id="copy" type="button" class="tool">Copy</button>
-    <button id="speak" type="button" class="tool">Read aloud</button>
-  </div>
-  <div id="remind" class="card" role="alert" hidden>
-    <div id="remind-text"></div>
-    <div class="tools" style="margin:8px 0 0; justify-content:flex-end">
-      <button id="remind-later" type="button" class="tool">In 10 min</button>
-      <button id="remind-done" type="button" class="tool">Done 💧</button>
+<body data-h="right" data-v="bottom">
+  <!-- #stage is measured: the window is sized to exactly this, so empty space never blocks the desktop -->
+  <div id="stage">
+    <section id="panel" hidden aria-label="Companion">
+      <header id="head" title="Drag to move">
+        <span class="title"><span class="dot"></span>Clawd</span>
+        <span class="head-tools">
+          <button id="new" type="button" class="icon" title="New chat (clears the screen)" aria-label="New chat">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="close" type="button" class="icon" title="Close (Esc)" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </span>
+      </header>
+      <div id="log" role="log" aria-live="polite">
+        <div id="empty" class="empty">
+          <b>Hi, I'm Clawd.</b>
+          <span>Ask about your notes, speak, show me your screen, or let me fill a form. Every action waits for your OK.</span>
+        </div>
+        <div id="bubble" class="msg bot" hidden></div>
+        <div id="files" hidden></div>
+        <div id="actions" hidden>
+          <button id="copy" type="button" class="chip">Copy</button>
+          <button id="speak" type="button" class="chip">Read aloud</button>
+        </div>
+      </div>
+      <div id="remind" class="card" role="alert" hidden>
+        <div id="remind-text"></div>
+        <div class="card-buttons">
+          <button id="remind-later" type="button" class="chip">In 10 min</button>
+          <button id="remind-done" type="button" class="chip accent">Done 💧</button>
+        </div>
+      </div>
+      <div id="act" class="card" role="alertdialog" aria-labelledby="act-text" hidden>
+        <div class="card-label">Clawd wants to:</div>
+        <div id="act-text"></div>
+        <div class="card-buttons">
+          <button id="act-no" type="button" class="chip">Deny (stop)</button>
+          <button id="act-yes" type="button" class="chip accent">Approve</button>
+        </div>
+      </div>
+      <form id="form" hidden>
+        <div class="composer">
+          <textarea id="input" rows="1" aria-label="Ask the companion" placeholder="Ask anything…" maxlength="4000" autocomplete="off"></textarea>
+          <button id="send" type="submit" class="send" title="Send (Enter)" aria-label="Send">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        </div>
+        <div class="tools">
+          <button id="mic" type="button" class="tool" title="Speak your question; click again to stop">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Speak</span></button>
+          <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">
+            <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg><span>Screen</span></button>
+          <button id="do" type="button" class="tool" title="Fill a form or act on the screen; every step asks you first">
+            <svg viewBox="0 0 24 24"><path d="M5 3l14 8-6 2-2 6z"/></svg><span>Do it</span></button>
+          <span id="shot-chip" hidden>📎 screenshot <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
+        </div>
+      </form>
+    </section>
+    <div class="row">
+      <span id="drag" title="Drag to move" aria-hidden="true">
+        <svg viewBox="0 0 12 20"><circle cx="3" cy="4" r="1.4"/><circle cx="9" cy="4" r="1.4"/><circle cx="3" cy="10" r="1.4"/><circle cx="9" cy="10" r="1.4"/><circle cx="3" cy="16" r="1.4"/><circle cx="9" cy="16" r="1.4"/></svg>
+      </span>
+      <button id="mascot" type="button" aria-label="Ask the companion">
+        <span id="art" class="mascot"></span>
+      </button>
     </div>
-  </div>
-  <div id="act" class="card" role="alertdialog" aria-labelledby="act-text" hidden>
-    <div style="font-size:12px;color:#9fb7b5;margin-bottom:4px">Clawd wants to:</div>
-    <div id="act-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
-    <div class="tools" style="margin:8px 0 0; justify-content:flex-end">
-      <button id="act-no" type="button" class="tool">Deny (stop)</button>
-      <button id="act-yes" type="button" class="tool">Approve</button>
-    </div>
-  </div>
-  <form id="form" class="card" hidden>
-    <div class="tools">
-      <button id="mic" type="button" class="tool" title="Speak your question; click again to stop">🎤 Speak</button>
-      <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">📷 Screen</button>
-      <button id="do" type="button" class="tool" title="Fill a form or act on the screen; every step asks you first">🖱 Do it</button>
-      <span id="shot-chip" hidden>screenshot attached <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
-    </div>
-    <input id="input" aria-label="Ask the companion" placeholder="Ask, then press Enter" maxlength="4000" autocomplete="off">
-  </form>
-  <div class="row">
-    <span id="drag" title="Drag to move" aria-hidden="true">⠿</span>
-    <button id="mascot" type="button" aria-label="Ask the companion">
-      <span id="art" class="mascot"></span>
-    </button>
   </div>
   <script src="art.js"></script>
   <!-- the Claude mascot, if installed locally (not in git), replaces Sprout -->
   <script src="../node_modules/gsap/dist/gsap.min.js"></script>
   <script src="claude/claude-art.js"></script>
+  <script src="md.js"></script>
   <script src="mascot.js"></script>
   <script src="act.js"></script>
 </body>
