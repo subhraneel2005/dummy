@@ -20,12 +20,28 @@
   #mascot { background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
   #drag { -webkit-app-region: drag; cursor: move; color: #5f8b8a; user-select: none; }
   .row { display: flex; align-items: flex-end; gap: 2px; }
+  .tools, #actions { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+  #actions { justify-content: flex-end; width: 100%; margin: 0; }
+  .tool { background: #0f181e; color: #eef6f5; border: 1px solid #2f4750; border-radius: 7px; padding: 3px 9px; font: inherit; cursor: pointer; }
+  .tool:hover { border-color: #5f8b8a; }
+  .tool.live { background: #8a2b16; border-color: #c96442; }
+  #shot-chip { font-size: 12px; color: #9fb7b5; }
+  #shot-chip button { background: none; border: 0; color: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
   <div id="bubble" class="card" role="status" aria-live="polite" hidden></div>
   <div id="files" hidden></div>
+  <div id="actions" hidden>
+    <button id="copy" type="button" class="tool">Copy</button>
+    <button id="speak" type="button" class="tool">Read aloud</button>
+  </div>
   <form id="form" class="card" hidden>
+    <div class="tools">
+      <button id="mic" type="button" class="tool" title="Speak your question; click again to stop">🎤 Speak</button>
+      <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">📷 Screen</button>
+      <span id="shot-chip" hidden>screenshot attached <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
+    </div>
     <input id="input" aria-label="Ask the companion" placeholder="Ask, then press Enter" maxlength="4000" autocomplete="off">
   </form>
   <div class="row">

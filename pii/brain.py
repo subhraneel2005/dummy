@@ -223,7 +223,9 @@ class Session:
         threading.Thread(target=lambda: [self.lines.put(l) for l in self.proc.stdout] + [self.lines.put(None)],
                          daemon=True).start()
 
-    def turn(self, prompt):
+    def turn(self, prompt, image=None):
+        if image:
+            raise RuntimeError("Screenshots need the Gemini API or Claude Code brain (agy here takes text only)")
         self.turns += 1
         self.proc.stdin.write(json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}) + "\n")
         self.proc.stdin.flush()
@@ -299,9 +301,12 @@ class ClaudeSession(Session):
         threading.Thread(target=lambda: [self.lines.put(l) for l in self.proc.stdout] + [self.lines.put(None)],
                          daemon=True).start()
 
-    def turn(self, prompt):
+    def turn(self, prompt, image=None):
         self.turns += 1
-        self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
+        content = prompt if not image else [
+            {"type": "image", "source": {"type": "base64", "media_type": image["mime"], "data": image["data"]}},
+            {"type": "text", "text": prompt}]
+        self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n")
         self.proc.stdin.flush()
         end = time.monotonic() + TURN_TIMEOUT
         while True:
@@ -325,24 +330,48 @@ class GeminiAPI:
         # Google's alias for its current Flash-Lite, so a retired model version can't break it again
         self.key, self.model = key, model or "gemini-flash-lite-latest"
 
-    def turn(self, prompt):
-        import urllib.error, urllib.request
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}]}).encode()
-        req = urllib.request.Request(url, body, {"Content-Type": "application/json", "x-goog-api-key": self.key})
-        try:
-            with urllib.request.urlopen(req, timeout=TURN_TIMEOUT) as r:
-                data = json.load(r)
-        except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
-            raise RuntimeError(f"Gemini API {e.code}: {e.read()[:200].decode(errors='replace')}")
-        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-        answer = "".join(p.get("text", "") for p in parts).strip()
-        if not answer:
-            raise RuntimeError("Gemini API returned no text")
-        return answer
+    def turn(self, prompt, image=None):
+        parts = [{"text": prompt}]
+        if image:
+            parts.insert(0, {"inline_data": {"mime_type": image["mime"], "data": image["data"]}})
+        return gemini_call(self.key, self.model, parts)
 
     def close(self):
         pass
+
+
+def gemini_call(key, model, parts):
+    """One generateContent request. The key goes only in a header, so it never shows in errors or argv."""
+    import urllib.error, urllib.request
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = json.dumps({"contents": [{"role": "user", "parts": parts}]}).encode()
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=TURN_TIMEOUT) as r:
+            data = json.load(r)
+    except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
+        raise RuntimeError(f"Gemini API {e.code}: {e.read()[:200].decode(errors='replace')}")
+    parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+    answer = "".join(p.get("text", "") for p in parts).strip()
+    if not answer:
+        raise RuntimeError("Gemini API returned no text")
+    return answer
+
+
+def transcribe(key, audio):
+    """Voice input: the recording (16 kHz mono WAV) goes to Gemini, which returns the words."""
+    if not key:
+        raise RuntimeError("Voice needs a Gemini API key: add one in Setup (any brain can stay selected)")
+    try:
+        text = gemini_call(key, "gemini-flash-lite-latest", [
+            {"inline_data": {"mime_type": "audio/wav", "data": audio}},
+            {"text": "Transcribe this recording exactly. Reply with the spoken words only, nothing else. "
+                     "If nothing is said, reply with nothing."}])
+        return text if re.search(r"[^\W\d_]", text) else ""  # on silence it may invent "0:00"
+    except RuntimeError as e:
+        if "no text" in str(e):
+            return ""  # silence
+        raise
 
 
 IDLE_STOP = 600  # seconds without a question before the backend process is stopped (it holds ~250 MB)
@@ -392,11 +421,11 @@ class Brain:
                 self.session.close()
             self.session = None
 
-    def ask(self, question):
+    def ask(self, question, image=None):
         with self.lock:
-            return self._ask(question)
+            return self._ask(question, image)
 
-    def _ask(self, question):
+    def _ask(self, question, image=None):
         started, cold = time.monotonic(), self.session is None
         store = pii.load()  # no store means nothing can be redacted, so nothing is sent
         if self.config.get("use_notes", True):
@@ -408,10 +437,12 @@ class Brain:
             notes, shown, prompt = build_prompt(question, store)
         else:
             notes, shown, prompt = {}, [], plain_prompt(question, store)
+        if image:
+            prompt += "\n\nA screenshot from the user's screen is attached; use it to answer."
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
             self.warm()
             try:
-                answer = self.session.turn(prompt)
+                answer = self.session.turn(prompt, image)
                 break
             except (RuntimeError, ValueError, queue.Empty, OSError):
                 self.drop()
@@ -435,7 +466,7 @@ class Brain:
 
 def serve():
     """One JSON message per stdin line: {"config": {...}}, {"warm": true}, {"sleep": true} (no reply),
-    or {"question": "..."} (one reply line)."""
+    or {"question": "...", "image"?: {"mime", "data"}} / {"transcribe": "<base64 wav>"} (one reply line each)."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run the cleanup below
     brain = Brain()
     try:
@@ -449,9 +480,11 @@ def serve():
                 elif msg.get("sleep"):
                     brain.drop()
                 elif "question" in msg:
-                    print(json.dumps(brain.ask(msg["question"])), flush=True)
+                    print(json.dumps(brain.ask(msg["question"], msg.get("image"))), flush=True)
+                elif "transcribe" in msg:
+                    print(json.dumps({"text": transcribe(brain.config.get("gemini_key"), msg["transcribe"])}), flush=True)
             except Exception as e:
-                if "question" in line:
+                if '"question"' in line or '"transcribe"' in line:
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()

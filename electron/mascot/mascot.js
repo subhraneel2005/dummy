@@ -4,6 +4,11 @@ const form = document.getElementById("form");
 const input = document.getElementById("input");
 const bubble = document.getElementById("bubble");
 const filesBox = document.getElementById("files");
+const actions = document.getElementById("actions");
+const micBtn = document.getElementById("mic");
+const shotBtn = document.getElementById("shot");
+const shotChip = document.getElementById("shot-chip");
+const speakBtn = document.getElementById("speak");
 const SLEEP_AFTER = 3 * 60 * 1000;
 
 Mascot.mount(art);
@@ -60,7 +65,7 @@ function setOpen(open) {
 function toggle() {
   touch();
   setOpen(form.hidden);
-  if (form.hidden) bubble.hidden = filesBox.hidden = true; // closing also clears filled-in details from the screen
+  if (form.hidden) bubble.hidden = filesBox.hidden = actions.hidden = true; // closing also clears filled-in details from the screen
   else input.focus();
 }
 
@@ -152,6 +157,8 @@ form.addEventListener("submit", async (e) => {
   typing++;
   Mascot.set(art, "think");
   showFiles([]);
+  actions.hidden = true;
+  shotChip.hidden = true; // the screenshot goes with this question
   say("Thinking…");
   const reply = await window.companion.ask(question);
   busy = false;
@@ -166,4 +173,107 @@ form.addEventListener("submit", async (e) => {
   showFiles(reply.files ?? []);
   const missing = reply.missing?.length ? `\n\nNot in your details file: ${reply.missing.join(", ")}` : "";
   speak(reply.answer + missing);
+  actions.hidden = false;
+  speakBtn.textContent = "Read aloud";
 });
+
+// ---------- copy and read aloud (local speech-dispatcher: nothing leaves the laptop) ----------
+document.getElementById("copy").addEventListener("click", (e) => {
+  window.companion.copy();
+  e.currentTarget.textContent = "Copied";
+  setTimeout(() => (document.getElementById("copy").textContent = "Copy"), 1200);
+});
+speakBtn.addEventListener("click", async () => {
+  speakBtn.textContent = (await window.companion.speak()) ? "Stop" : "Read aloud";
+});
+window.companion.onSpeaking((on) => !on && (speakBtn.textContent = "Read aloud"));
+
+// ---------- screenshot: GNOME's picker; the image goes with the next question ----------
+shotBtn.addEventListener("click", async () => {
+  if (busy) return;
+  touch();
+  if (!localStorage.getItem("shotWarned")) {
+    localStorage.setItem("shotWarned", "1");
+    say("Heads-up: a screenshot is sent to the model as it is. Personal details on screen are not hidden. Click 📷 again to go ahead.");
+    return;
+  }
+  const r = await window.companion.screenshot();
+  if (r.error) return say(r.error);
+  shotChip.hidden = false;
+  input.focus();
+});
+document.getElementById("shot-x").addEventListener("click", () => {
+  window.companion.clearShot();
+  shotChip.hidden = true;
+});
+
+// ---------- voice: record, Gemini writes it down, then it is asked like a typed question ----------
+let recorder = null;
+micBtn.addEventListener("click", async () => {
+  if (busy) return;
+  touch();
+  if (recorder) return recorder.stop();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch {
+    return say("No microphone available (or access was refused).");
+  }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  const stopTimer = setTimeout(() => recorder?.stop(), 60000); // at most a minute
+  recorder.ondataavailable = (e) => chunks.push(e.data);
+  recorder.onstop = async () => {
+    clearTimeout(stopTimer);
+    stream.getTracks().forEach((t) => t.stop());
+    recorder = null;
+    micBtn.classList.remove("live");
+    micBtn.textContent = "🎤 Speak";
+    busy = true;
+    Mascot.set(art, "think");
+    say("Listening back…");
+    let r;
+    try {
+      r = await window.companion.transcribe(await toWav16k(new Blob(chunks)));
+    } catch {
+      r = { error: "Could not read the recording." };
+    }
+    busy = false;
+    rest();
+    if (r.error) return say(r.error);
+    if (!r.text?.trim()) return say("I didn't hear anything.");
+    input.value = r.text.trim();
+    form.requestSubmit();
+  };
+  recorder.start();
+  micBtn.classList.add("live");
+  micBtn.textContent = "■ Stop";
+  Mascot.set(art, "listen");
+  say("Listening… click Stop when done.");
+});
+
+// 16 kHz mono 16-bit WAV (Gemini does not take Chromium's WebM); after dummy's renderer/lib/wav.ts
+async function toWav16k(blob) {
+  const ctx = new AudioContext();
+  try {
+    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const src = decoded.getChannelData(0);
+    const ratio = decoded.sampleRate / 16000;
+    const n = Math.ceil(src.length / ratio);
+    const view = new DataView(new ArrayBuffer(44 + n * 2));
+    const str = (o, t) => [...t].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
+    str(0, "RIFF"); view.setUint32(4, 36 + n * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true); str(36, "data"); view.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const pos = i * ratio, k = Math.floor(pos), f = pos - k;
+      const a = src[k] ?? 0, b = src[Math.min(k + 1, src.length - 1)] ?? a;
+      const v = Math.max(-1, Math.min(1, a + (b - a) * f));
+      view.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    return view.buffer;
+  } finally {
+    ctx.close();
+  }
+}

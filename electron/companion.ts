@@ -1,7 +1,7 @@
 // Floating mascot + tray + setup. Talks only to pii/brain.py, which does the redaction and the sandboxing.
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
 import {
@@ -10,6 +10,7 @@ import {
 
 const assets = join(import.meta.dirname, "..", "mascot");
 const brain = join(import.meta.dirname, "..", "..", "pii", "brain.py");
+const screenshotScript = join(import.meta.dirname, "..", "scripts", "screenshot.py");
 const CLOSED = { width: 130, height: 120 };
 const OPEN = { width: 360, height: 460 };
 const BACKEND_NAMES: Record<Backend, string> = { agy: "agy", claude: "Claude Code", "gemini-api": "Gemini API" };
@@ -31,6 +32,9 @@ let asleep = false; // the mascot's own sleep state, reported by the page
 let stopWatch: (() => void) | null = null;
 // files from the last answer; the page only ever sends an index into this list, never a path
 let files: { path: string; icon: NativeImage }[] = [];
+let shot: string | null = null; // the screenshot waiting to go with the next question (base64 PNG)
+let lastAnswer = "";
+let speaker: ReturnType<typeof spawn> | null = null;
 
 function vaultReal() {
   try {
@@ -145,6 +149,7 @@ function brainConfig() {
     vault: settings.vault,
     use_notes: settings.useNotes,
     key: settings.backend === "agy" ? "" : readSecret(settings.backend),
+    gemini_key: hasSecret("gemini-api") ? readSecret("gemini-api") : "", // voice input, whatever the brain
   };
 }
 
@@ -197,12 +202,62 @@ function stopBrain() {
   buildMenu();
 }
 
-function ask(question: string): Promise<unknown> {
+// one request at a time (callers hold `busy`); the next reply line answers it
+function request(msg: object): Promise<unknown> {
   if (!brainProc) startBrain();
   return new Promise((resolve) => {
     pending = resolve;
-    send({ question });
+    send(msg);
   });
+}
+
+function ask(question: string): Promise<unknown> {
+  const image = shot ? { mime: "image/png", data: shot } : undefined;
+  shot = null; // a screenshot goes with one question only
+  return request({ question, image });
+}
+
+// GNOME's own picker via the screenshot portal. The mascot hides meanwhile so it is not in the picture;
+// the file the portal saved is read and deleted, so no screenshot is left on disk.
+function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
+  win?.hide();
+  return new Promise((resolve) => {
+    execFile("python3", ["-I", screenshotScript], { timeout: 130_000 }, (err, stdout) => {
+      if (on) win?.showInactive();
+      const path = stdout.trim();
+      if (err) return resolve({ error: "Screenshot failed: " + (err.message.split("\n")[0] ?? "") });
+      if (!path) return resolve({ error: "Screenshot cancelled." });
+      try {
+        if (statSync(path).size > 15_000_000) throw new Error("image too large");
+        shot = readFileSync(path).toString("base64");
+        resolve({ ok: true });
+      } catch (e) {
+        resolve({ error: "Could not read the screenshot: " + (e as Error).message });
+      } finally {
+        try { unlinkSync(path); } catch {}
+      }
+    });
+  });
+}
+
+function speak(text: string) {
+  if (speaker) {
+    speaker.kill();
+    speaker = null;
+    spawn("spd-say", ["-C"]).on("error", () => {});
+    return false;
+  }
+  if (!text) return false;
+  // text on stdin, never argv: an answer can hold filled-in personal details, and argv is visible to all
+  const p = spawn("spd-say", ["-w", "-e"], { stdio: ["pipe", "ignore", "ignore"] });
+  speaker = p;
+  p.on("error", () => {});
+  p.on("exit", () => {
+    if (speaker === p) speaker = null;
+    win?.webContents.send("speaking", false);
+  });
+  p.stdin?.end(text);
+  return true;
 }
 
 function applySettings(next: Settings) {
@@ -227,6 +282,7 @@ function setOn(next: boolean) {
     // Sleep: only the tray stays. The mascot page is destroyed (frees its renderer process),
     // and the brain, model and keyring proxy end.
     win?.destroy();
+    if (speaker) speak("");
     stopBrain();
   }
   applySettings(settings); // starts or stops the Claude Code watcher
@@ -313,12 +369,30 @@ function registerIpc() {
           files.push({ path: real, icon: await app.getFileIcon(real, { size: "normal" }) });
         } catch {} // moved or deleted since the answer: no icon for it
       }
+      lastAnswer = (reply as { answer?: string }).answer ?? "";
       return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
     } finally {
       busy = false;
       buildMenu();
     }
   });
+
+  ipcMain.handle("companion:screenshot", async () => (busy ? { error: "Still thinking." } : takeScreenshot()));
+  ipcMain.on("companion:clear-shot", () => (shot = null));
+  ipcMain.handle("companion:transcribe", async (_event, wav: unknown) => {
+    if (!(wav instanceof Uint8Array) || wav.length < 1000 || wav.length > 10_000_000) return { error: "No usable recording." };
+    if (busy) return { error: "Still thinking about the last one." };
+    busy = true;
+    buildMenu();
+    try {
+      return await request({ transcribe: Buffer.from(wav).toString("base64") });
+    } finally {
+      busy = false;
+      buildMenu();
+    }
+  });
+  ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
+  ipcMain.handle("companion:speak", () => speak(lastAnswer));
 
   // setup page: only these calls, and only from the setup window
   const fromSetup = (event: Electron.IpcMainInvokeEvent) => setupWin && event.sender === setupWin.webContents;
@@ -387,6 +461,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
     stopWatch?.();
+    if (speaker) speak("");
     stopBrain();
   });
   registerIpc();

@@ -53,6 +53,15 @@ The first start opens **Setup**:
 Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk` to open the input.
 `companion.sh --setup` opens Setup again.
 
+## In the input card
+
+- **🎤 Speak**: click, talk, click Stop (at most a minute). The recording goes to Gemini to be written down
+  (needs a Gemini key in Setup, whichever brain answers), then it is asked like a typed question.
+- **📷 Screen**: GNOME's own picker (region, window or screen) through the desktop screenshot portal. The image goes
+  with your next question only, and the file the portal saved is deleted right away. **A screenshot is sent as it is:
+  personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
+- Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
+
 ## Tray menu
 
 - A status line: the backend, and whether it is ready, answering or off.
