@@ -25,8 +25,9 @@ TURNS_PER_SESSION = 6  # the conversation grows each turn; a fresh session keeps
 TURN_TIMEOUT = 60
 
 
-def build_mirror(vault, out, store):
-    """Redacted copy of every note outside Confidential, plus a map the model reads first."""
+def build_mirror(vault, out, store, sources=None):
+    """Redacted copy of every note outside Confidential, plus a map the model reads first.
+    sources, if given, is filled with copy name -> original path (for the file icons in the app)."""
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out, mode=0o700)
     index = []
@@ -46,6 +47,8 @@ def build_mirror(vault, out, store):
                 f.write(text)
             title = next((l.lstrip("# ").strip() for l in text.splitlines() if l.startswith("#")), "")
             index.append(f"- {rel}.md" + (f": {title}" if title else ""))
+            if sources is not None:
+                sources[rel + ".md"] = source
     with open(f"{out}/Vault map.md", "w", encoding="utf-8") as f:
         f.write("# Vault map\nEvery note you may read.\n" + "\n".join(index) + "\n")
     return len(index)
@@ -172,6 +175,19 @@ def build_prompt(question, store, mirror=MIRROR):
             "\n\nRequest: " + question)
 
 
+def named_files(answer, sources, limit=4):
+    """Original paths of notes the answer names, by full name or a distinctive (8+ letter) file name."""
+    found = []
+    for rel, path in sources.items():
+        base = os.path.basename(rel)[:-3]
+        if rel[:-3] in answer or (len(base) >= 8 and base in answer):
+            real = os.path.realpath(path)
+            parts = os.path.relpath(real, os.path.realpath(VAULT)).lower().split(os.sep)
+            if parts[0] != ".." and not SKIP_DIRS & set(parts) and os.path.isfile(real):
+                found.append({"name": os.path.basename(real), "path": real})
+    return found[:limit]
+
+
 def follow_up(answer, question, notes, shown):
     """The model named notes it was not given: send them (at most two) and ask again. None if it named none."""
     named = [rel for rel in notes if rel not in shown and rel[:-3] in answer][:2]
@@ -252,7 +268,7 @@ def fill_reply(answer, store):
 
 class Brain:
     def __init__(self):
-        self.session, self.stamp = None, None
+        self.session, self.stamp, self.sources = None, None, {}
 
     def warm(self):
         if self.session is None:
@@ -267,7 +283,8 @@ class Brain:
         store = pii.load()  # no store means nothing can be redacted, so nothing is sent
         stamp = vault_stamp()
         if stamp != self.stamp:
-            build_mirror(VAULT, MIRROR, store)
+            self.sources = {}
+            build_mirror(VAULT, MIRROR, store, self.sources)
             self.stamp = stamp
         notes, shown, prompt = build_prompt(question, store)
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
@@ -287,8 +304,9 @@ class Brain:
                 self.drop()  # the first answer still stands
         if self.session and self.session.turns >= TURNS_PER_SESSION:
             self.drop()
+        files = named_files(answer, self.sources)
         answer, used, missing = fill_reply(answer, store)
-        return {"answer": answer, "filled": used, "missing": missing}
+        return {"answer": answer, "filled": used, "missing": missing, "files": files}
 
 
 def serve():
@@ -362,6 +380,11 @@ def selftest():
         open(out + "/Groceries.md", "w").write("milk, bread")
         assert [r for r, _ in pick_notes("what torque do the robot servos need?", load_notes(out))] == ["Robot arm.md"]
         notes, shown, prompt = build_prompt("is Test Person's number 9000012345?", store, out)
+        global VAULT
+        VAULT, sources = vault, {}
+        open(vault + "/Robot arm notes.md", "w").write("x")
+        build_mirror(vault, out + "2", store, sources)
+        assert [f["name"] for f in named_files("see Robot arm notes and secret", sources)] == ["Robot arm notes.md"]
         assert follow_up("see Robot arm", "q", notes, shown) and follow_up("no idea", "q", notes, shown) is None
         assert "{{phone.primary}}" in prompt and "Test Person" not in prompt and "9000012345" not in prompt, prompt
     assert fill_reply("{{phone.primary|intl}} {{nope}}", store) == ("+919000012345 {{nope}}", ["phone.primary"], ["nope"])

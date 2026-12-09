@@ -12,6 +12,10 @@
   #bubble { max-height: 260px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
   #input { width: 100%; box-sizing: border-box; background: #0f181e; color: inherit; border: 1px solid #2f4750; border-radius: 8px; padding: 8px; font: inherit; }
   [hidden] { display: none !important; }
+  #files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; width: 100%; }
+  .file { display: flex; align-items: center; gap: 6px; max-width: 100%; background: #17232b; color: #eef6f5; border: 1px solid #2f4750; border-radius: 8px; padding: 5px 9px; font: inherit; cursor: grab; }
+  .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file::before { content: ""; flex: none; width: 12px; height: 15px; border-radius: 2px; background: linear-gradient(135deg, #eef6f5 70%, #9fb7b5 70%); }
   #mascot { background: none; border: 0; padding: 0; cursor: pointer; -webkit-app-region: no-drag; }
   #drag { -webkit-app-region: drag; cursor: move; color: #5f8b8a; user-select: none; }
   .row { display: flex; align-items: flex-end; gap: 2px; }
@@ -19,6 +23,7 @@
 </head>
 <body>
   <div id="bubble" class="card" role="status" aria-live="polite" hidden></div>
+  <div id="files" hidden></div>
   <form id="form" class="card" hidden>
     <input id="input" aria-label="Ask the companion" placeholder="Ask, then press Enter" maxlength="4000" autocomplete="off">
   </form>

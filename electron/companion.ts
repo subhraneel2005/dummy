@@ -1,13 +1,18 @@
 // Floating mascot + tray. Talks only to pii/brain.py, which does the redaction and the sandboxing.
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from "electron";
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 
 const assets = join(import.meta.dirname, "..", "mascot");
 const brain = join(import.meta.dirname, "..", "..", "pii", "brain.py");
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let busy = false;
+const vault = realpathSync(process.env.COMPANION_VAULT || join(homedir(), "Obsidian", "Main"));
+// files from the last answer; the page only ever sends an index into this list, never a path
+let files: { path: string; icon: NativeImage }[] = [];
 const CLOSED = { width: 130, height: 120 };
 const OPEN = { width: 360, height: 460 };
 
@@ -66,8 +71,13 @@ function openInput() {
 
 function setOn(on: boolean) {
   tray?.setImage(nativeImage.createFromPath(join(assets, on ? "tray-on.png" : "tray-off.png")));
-  if (on) win?.showInactive();
-  else win?.hide();
+  if (on) {
+    if (!brainProc) startBrain();
+    win?.showInactive();
+  } else {
+    win?.hide();
+    stopBrain(); // "off" means off: agy and the keyring proxy end too
+  }
   buildMenu(on);
 }
 
@@ -118,6 +128,17 @@ function startBrain() {
   child.on("error", () => {}); // "exit" above reports it
 }
 
+function stopBrain() {
+  const child = brainProc;
+  if (!child) return;
+  brainProc = null; // the exit handler below then ignores this child
+  pending?.({ error: "Companion turned off." });
+  pending = null;
+  buffered = "";
+  child.stdin.end(); // EOF: brain.py closes agy and the proxy itself
+  setTimeout(() => child.exitCode === null && child.kill("SIGTERM"), 5000);
+}
+
 function ask(question: string): Promise<unknown> {
   if (!brainProc) startBrain(); // it died: the next question restarts it (cold, ~18 s)
   return new Promise((resolve) => {
@@ -134,17 +155,35 @@ if (!app.requestSingleInstanceLock()) {
     else win?.showInactive();
   });
   ipcMain.on("companion:open", (_event, open: unknown) => resize(open === true));
+  ipcMain.on("companion:drag", (event, i: unknown) => {
+    const f = typeof i === "number" ? files[i] : undefined;
+    if (f) event.sender.startDrag({ file: f.path, icon: f.icon });
+  });
+  ipcMain.on("companion:show-file", (_event, i: unknown) => {
+    const f = typeof i === "number" ? files[i] : undefined;
+    if (f) shell.openPath(f.path);
+  });
   ipcMain.handle("companion:ask", async (_event, question: unknown) => {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still thinking about the last one." };
     busy = true;
     try {
-      return await ask(question);
+      const reply = (await ask(question)) as { files?: { name: string; path: string }[] };
+      files = [];
+      for (const f of reply.files ?? []) {
+        // brain.py checked these; check again here, since this side hands them to the desktop
+        try {
+          const real = realpathSync(f.path);
+          if (!real.startsWith(vault + sep) || /(^|\/)confidential(\/|$)/i.test(real.slice(vault.length))) continue;
+          files.push({ path: real, icon: await app.getFileIcon(real, { size: "normal" }) });
+        } catch {} // moved or deleted since the answer: no icon for it
+      }
+      return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
     } finally {
       busy = false;
     }
   });
-  app.on("will-quit", () => brainProc?.stdin.end()); // EOF: the brain closes agy and the keyring proxy
+  app.on("will-quit", stopBrain);
   app.whenReady().then(() => {
     startBrain();
     createWindow();

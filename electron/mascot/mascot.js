@@ -3,6 +3,7 @@ const art = document.getElementById("art");
 const form = document.getElementById("form");
 const input = document.getElementById("input");
 const bubble = document.getElementById("bubble");
+const filesBox = document.getElementById("files");
 const SLEEP_AFTER = 3 * 60 * 1000;
 
 Mascot.mount(art);
@@ -22,6 +23,22 @@ function touch() {
   }
 }
 
+// notes the answer names, as file icons: drag one into another app, or click to open it
+function showFiles(names) {
+  filesBox.replaceChildren(...names.map((name, i) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "file";
+    chip.draggable = true;
+    chip.title = "Drag into another app, or click to open";
+    chip.append(Object.assign(document.createElement("span"), { textContent: name }));
+    chip.addEventListener("dragstart", (e) => { e.preventDefault(); window.companion.drag(i); });
+    chip.addEventListener("click", () => window.companion.showFile(i));
+    return chip;
+  }));
+  filesBox.hidden = !names.length;
+}
+
 function setOpen(open) {
   window.companion.setOpen(open);
   form.hidden = !open;
@@ -31,7 +48,7 @@ function setOpen(open) {
 function toggle() {
   touch();
   setOpen(form.hidden);
-  if (form.hidden) bubble.hidden = true; // closing also clears filled-in details from the screen
+  if (form.hidden) bubble.hidden = filesBox.hidden = true; // closing also clears filled-in details from the screen
   else input.focus();
 }
 
@@ -88,6 +105,7 @@ form.addEventListener("submit", async (e) => {
   busy = true;
   typing++;
   Mascot.set(art, "think");
+  showFiles([]);
   say("Thinking…");
   const reply = await window.companion.ask(question);
   busy = false;
@@ -99,6 +117,7 @@ form.addEventListener("submit", async (e) => {
     return;
   }
   input.value = "";
+  showFiles(reply.files ?? []);
   const missing = reply.missing?.length ? `\n\nNot in your details file: ${reply.missing.join(", ")}` : "";
   speak(reply.answer + missing);
 });
