@@ -72,6 +72,7 @@ function createWindow() {
   win.on("hide", updatePolling);
   win.on("closed", () => {
     win = null;
+    stopWalk();
     updatePolling();
   });
   asleep = false; // a new page starts awake
@@ -101,12 +102,57 @@ function openSetup() {
 }
 
 // A transparent window still swallows clicks, so keep it no bigger than what is drawn.
-function resize(open: boolean) {
+function resize(open: boolean, warm = true) {
   if (!win) return;
+  stopWalk();
   const now = win.getBounds();
   const size = open ? OPEN : CLOSED;
   win.setBounds({ ...size, x: now.x + now.width - size.width, y: now.y + now.height - size.height });
-  if (open) send({ warm: true }); // start the model while the question is being typed
+  if (open && warm) send({ warm: true }); // start the model while the question is being typed
+}
+
+// ---------- walking: the window slides along the screen while the page plays the walk ----------
+let walkTimer: NodeJS.Timeout | null = null;
+const WALK_SPEED = 70; // px per second: an easy stroll
+
+function stopWalk() {
+  if (walkTimer) clearInterval(walkTimer);
+  walkTimer = null;
+}
+
+function stroll() {
+  if (!win || walkTimer || !settings.roam) return null;
+  const b = win.getBounds();
+  if (b.width !== CLOSED.width) return null; // the input or a reminder is open
+  const wa = screen.getDisplayMatching(b).workArea;
+  const minX = wa.x, maxX = wa.x + wa.width - b.width;
+  const edge = Math.random() < 0.4; // sometimes off to a screen edge to play there
+  const target = edge ? (Math.random() < 0.5 ? minX : maxX) : Math.round(minX + Math.random() * (maxX - minX));
+  const dist = target - b.x;
+  if (Math.abs(dist) < 40) return null;
+  const ms = (Math.abs(dist) / WALK_SPEED) * 1000;
+  const start = Date.now();
+  walkTimer = setInterval(() => {
+    if (!win) return stopWalk();
+    const t = Math.min(1, (Date.now() - start) / ms);
+    win.setPosition(Math.round(b.x + dist * t), win.getBounds().y);
+    if (t >= 1) stopWalk();
+  }, 33);
+  return { dir: dist < 0 ? "left" : "right", ms, edge };
+}
+
+// ---------- drink-water reminder ----------
+const WATER_EVERY = 60 * 60 * 1000;
+let waterTimer: NodeJS.Timeout | null = null;
+
+function scheduleWater(ms = WATER_EVERY) {
+  if (waterTimer) clearTimeout(waterTimer);
+  waterTimer = settings.water && on
+    ? setTimeout(() => {
+        win?.webContents.send("remind", "water");
+        scheduleWater(); // the next one comes an hour later even if this one is ignored
+      }, ms)
+    : null;
 }
 
 // ---------- eyes follow the cursor: polled only while the mascot is visible and awake ----------
@@ -261,7 +307,9 @@ function speak(text: string) {
 }
 
 function applySettings(next: Settings) {
+  const waterWas = settings.water && Boolean(waterTimer);
   settings = next;
+  if ((settings.water && on) !== waterWas) scheduleWater();
   saveSettings(settings);
   send({ config: brainConfig() });
   stopWatch?.();
@@ -302,6 +350,10 @@ function buildMenu() {
         click: () => applySettings({ ...settings, useNotes: !settings.useNotes }) },
       { label: "React to Claude Code", type: "checkbox", checked: settings.reactClaude,
         click: () => applySettings({ ...settings, reactClaude: !settings.reactClaude }) },
+      { label: "Walk around and play", type: "checkbox", checked: settings.roam,
+        click: () => applySettings({ ...settings, roam: !settings.roam }) },
+      { label: "Drink-water reminder (hourly)", type: "checkbox", checked: settings.water,
+        click: () => applySettings({ ...settings, water: !settings.water }) },
       { label: "Free memory now (stop the model)", enabled: on && Boolean(brainProc), click: () => send({ sleep: true }) },
       { label: "Restart brain", enabled: on, click: () => { stopBrain(); startBrain(); } },
       { label: "Setup…", click: openSetup },
@@ -391,6 +443,9 @@ function registerIpc() {
       buildMenu();
     }
   });
+  ipcMain.handle("companion:stroll", () => stroll());
+  ipcMain.on("companion:expand", (_event, open: unknown) => resize(open === true, false)); // reminder card, no model
+  ipcMain.on("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
   ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   ipcMain.handle("companion:speak", () => speak(lastAnswer));
 
@@ -428,6 +483,8 @@ function registerIpc() {
       vault: typeof r.vault === "string" && r.vault.trim() ? r.vault.trim() : settings.vault,
       useNotes: r.useNotes !== false,
       reactClaude: r.reactClaude === true,
+      roam: settings.roam, // tray-only settings stay as they are
+      water: settings.water,
     });
     return { ok: true };
   });

@@ -62,12 +62,23 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
   personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
 - Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
 
+## Idle life and reminders
+
+- When nobody is using it, every 20-40 s Clawd either strolls along the bottom of the screen (the window slides at
+  ~70 px/s; sometimes all the way to an edge, where it juggles a ball, stretches, celebrates or looks around) or
+  fidgets in place (look around, sway, hop, juggle, stretch, wave). After 10 minutes without use it falls asleep:
+  no walking, no eye-follow. Tray: **Walk around and play**.
+- **Drink-water reminder**, hourly (tray toggle): Clawd waves to call you and shows a card. **Done** → it drinks,
+  then confetti; **In 10 min** snoozes.
+- Opening the input stops a walk at once. While a walk is under way, Claude Code reactions wait for it to finish.
+- The walk, wave, juggle, stretch and drink moves are in the local Clawd art; the public Sprout art ignores them.
+
 ## Tray menu
 
 - A status line: the backend, and whether it is ready, answering or off.
 - **Sleep** / **Wake up**: Sleep closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also wakes it.
 - **Ask…** and **Use my notes**.
-- **React to Claude Code**.
+- **React to Claude Code**, **Walk around and play**, **Drink-water reminder (hourly)**.
 - **Free memory now**: stops the model process.
 - **Restart brain**, **Setup…** and **Quit**.
 

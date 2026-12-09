@@ -9,7 +9,7 @@ const micBtn = document.getElementById("mic");
 const shotBtn = document.getElementById("shot");
 const shotChip = document.getElementById("shot-chip");
 const speakBtn = document.getElementById("speak");
-const SLEEP_AFTER = 3 * 60 * 1000;
+const SLEEP_AFTER = 10 * 60 * 1000; // asleep: no walking, no eye-follow, near-zero CPU
 
 Mascot.mount(art);
 
@@ -57,7 +57,7 @@ function showFiles(names) {
 }
 
 function setOpen(open) {
-  window.companion.setOpen(open);
+  if (open || remindBox.hidden) window.companion.setOpen(open); // a reminder card on screen keeps the room it needs
   form.hidden = !open;
   rest();
 }
@@ -123,7 +123,7 @@ document.addEventListener("keydown", (e) => {
 // hands, working -> thinking, turn finished -> a hop. Ignored while the companion is answering or listening.
 let claudeTimer = 0;
 window.companion.onClaude((mood) => {
-  if (busy || !form.hidden || art.dataset.state === "sleep") return;
+  if (busy || !form.hidden || art.dataset.state === "sleep" || Date.now() < walkingUntil) return; // a walk finishes first
   clearTimeout(claudeTimer);
   if (mood === "read") {
     Mascot.set(art, "idle");
@@ -137,16 +137,52 @@ window.companion.onClaude((mood) => {
   claudeTimer = setTimeout(() => !busy && form.hidden && rest(), 6000); // quiet for 6 s: back to idle
 });
 
-// idle life: a fidget every 25-45 s, sleep after 3 min without use
+// idle life, every 20-40 s: a stroll along the bottom of the screen (sometimes to an edge, where it plays),
+// or a fidget in place; asleep after 10 min without use
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const free = () => !busy && form.hidden && remindBox.hidden && art.dataset.state === "idle";
+let walkingUntil = 0;
+async function stroll() {
+  const walk = await window.companion.stroll(); // null when walking is off or there is no room
+  if (!walk || !free()) return false;
+  walkingUntil = Date.now() + walk.ms;
+  Mascot.play(art, "walk-" + walk.dir, walk.ms);
+  if (walk.edge) setTimeout(() => free() && Mascot.play(art, pick(["juggle", "stretch", "celebrate", "look-around"]), 1600), walk.ms + 300);
+  return true;
+}
 (function idle() {
-  setTimeout(() => {
-    if (art.dataset.state === "idle") {
+  setTimeout(async () => {
+    if (free()) {
       if (Date.now() - lastUse > SLEEP_AFTER) Mascot.set(art, "sleep");
-      else Mascot.play(art, ["look-around", "sway", "hop"][Math.floor(Math.random() * 3)], 1600);
+      else if (!(Math.random() < 0.4 && (await stroll()))) Mascot.play(art, pick(["look-around", "sway", "hop", "juggle", "stretch", "wave"]), 1600);
     }
     idle();
-  }, 25000 + Math.random() * 20000);
+  }, 20000 + Math.random() * 20000);
 })();
+
+// ---------- reminders: Clawd waves to call you, then shows a small card ----------
+const remindBox = document.getElementById("remind");
+window.companion.onRemind((kind) => {
+  if (kind !== "water" || !remindBox.hidden) return;
+  touch();
+  if (form.hidden) window.companion.expand(true); // room for the card, without starting the model
+  document.getElementById("remind-text").textContent = pick([
+    "Time for a glass of water 💧", "Hydration check! Drink some water.", "Water break: a few sips?"]);
+  remindBox.hidden = false;
+  if (!busy) Mascot.play(art, "wave", 1200);
+});
+function closeRemind(later) {
+  remindBox.hidden = true;
+  window.companion.reminded(later);
+  if (form.hidden) window.companion.expand(false);
+}
+document.getElementById("remind-done").addEventListener("click", () => {
+  closeRemind(false);
+  if (busy) return;
+  Mascot.play(art, "drink", 2400);
+  setTimeout(() => free() && Mascot.play(art, "celebrate", 1200), 2500); // confetti for drinking up
+});
+document.getElementById("remind-later").addEventListener("click", () => closeRemind(true));
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
