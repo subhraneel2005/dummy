@@ -5,6 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
 <title>Companion</title>
 <link rel="stylesheet" href="art.css">
+<link rel="stylesheet" href="claude/claude-art.css">
 <style>
   html, body { margin: 0; height: 100%; background: transparent; font: 14px system-ui, sans-serif; overflow: hidden; }
   body { display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; gap: 8px; padding: 8px; box-sizing: border-box; }
@@ -34,6 +35,9 @@
     </button>
   </div>
   <script src="art.js"></script>
+  <!-- the Claude mascot, if installed locally (not in git), replaces Sprout -->
+  <script src="../node_modules/gsap/dist/gsap.min.js"></script>
+  <script src="claude/claude-art.js"></script>
   <script src="mascot.js"></script>
 </body>
 </html>

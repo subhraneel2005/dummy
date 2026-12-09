@@ -33,7 +33,7 @@ const SPROUT_SVG = `
   <g class="zzz"><text x="70" y="30">z</text><text x="78" y="20">z</text></g>
 </svg>`;
 
-const Mascot = {
+var Mascot = { // var, not const: claude/claude-art.js may replace it
   mount(el) {
     el.innerHTML = SPROUT_SVG; // fixed markup from this file, never model text
     el.dataset.state ||= "idle";
