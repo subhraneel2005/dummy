@@ -56,7 +56,7 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
 ## Tray menu
 
 - A status line: the backend, and whether it is ready, answering or off.
-- **Disconnect** / **Connect**: Disconnect closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also reconnects.
+- **Sleep** / **Wake up**: Sleep closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also wakes it.
 - **Ask…** and **Use my notes**.
 - **React to Claude Code**.
 - **Free memory now**: stops the model process.

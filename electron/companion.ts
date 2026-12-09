@@ -61,7 +61,10 @@ function createWindow() {
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.loadFile(join(assets, "index.html"));
   win.once("ready-to-show", () => on && win?.showInactive());
-  win.on("show", updatePolling);
+  win.on("show", () => {
+    win?.setVisibleOnAllWorkspaces(true); // else it stays on its first workspace; GNOME ignores it before the window is shown
+    updatePolling();
+  });
   win.on("hide", updatePolling);
   win.on("closed", () => {
     win = null;
@@ -221,7 +224,7 @@ function setOn(next: boolean) {
     if (win) win.showInactive();
     else createWindow(); // shown on ready-to-show
   } else {
-    // Disconnect: only the tray stays. The mascot page is destroyed (frees its renderer process),
+    // Sleep: only the tray stays. The mascot page is destroyed (frees its renderer process),
     // and the brain, model and keyring proxy end.
     win?.destroy();
     stopBrain();
@@ -236,7 +239,7 @@ function buildMenu() {
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: `${BACKEND_NAMES[settings.backend]}: ${state}`, enabled: false },
-      { label: on ? "Disconnect (keep only this icon)" : "Connect", click: () => setOn(!on) },
+      { label: on ? "Sleep (keep only this icon)" : "Wake up", click: () => setOn(!on) },
       { label: "Ask…", enabled: on, click: openInput },
       { type: "separator" },
       { label: "Use my notes (personal answers)", type: "checkbox", checked: settings.useNotes,
