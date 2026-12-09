@@ -75,8 +75,9 @@ or the panel by its header) and remembers where you left it.
 - **Notes only when needed.** General questions go out with no notes and no vault map. Notes are added when the
   question is about you ("my…", "have I…", a note's name), or when the model answers `NEED_NOTES`. What you say in
   the chat comes first; notes are background.
-- **Models.** With the Gemini API: Flash-Lite for chat, summaries and voice; Flash for "Do it" plans, where a wrong
-  plan costs more time than the bigger model. A model chosen in Setup is used for everything.
+- **Models.** With the Gemini API: Flash-Lite for everything (chat, summaries, voice, "Do it" plans). Measured on an
+  8-field form: Flash took 58-62 s per plan (past the 60 s limit, so "Do it" failed), Flash-Lite 1.7 s. A model
+  chosen in Setup is used for everything; `COMPANION_PLAN_MODEL` overrides the plan model.
 - **Logs** (timings and counts only, never text): `~/.cache/claude-companion/logs/brain.log` (route, model, seconds,
   tokens) and `act.log` (page snapshot, screenshot, plan, each step, and how long the cards waited for you).
 

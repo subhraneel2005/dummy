@@ -187,9 +187,12 @@ function onMoved() {
 let walkTimer: NodeJS.Timeout | null = null;
 const WALK_SPEED = 70; // px per second: an easy stroll
 
+let walkHome: { x: number; y: number } | null = null; // where a climb started: an interrupted climb goes back there
 function stopWalk() {
   if (walkTimer) clearInterval(walkTimer);
   walkTimer = null;
+  if (walkHome && win) win.setPosition(walkHome.x, walkHome.y);
+  walkHome = null;
 }
 
 // a walk is a list of legs; each slides the window with ease-in-out, pauses included (dx = dy = 0)
@@ -205,6 +208,7 @@ function runWalk(start: { x: number; y: number }, legs: { dx: number; dy: number
     from = { x: from.x + leg.dx, y: from.y + leg.dy };
     t0 = Date.now();
     if (++i >= legs.length) {
+      walkHome = null; // finished where it started
       stopWalk();
       onMoved();
     }
@@ -224,6 +228,7 @@ function stroll() {
     const rise = Math.round(120 + Math.random() * Math.min(room - 120, 280));
     const up = (rise / (WALK_SPEED * 0.85)) * 1000, hang = 1800; // climbing is a bit slower than walking
     runWalk(b, [{ dx: 0, dy: -rise, ms: up }, { dx: 0, dy: 0, ms: hang }, { dx: 0, dy: rise, ms: up }]);
+    walkHome = { x: b.x, y: b.y };
     return { climb: wall, up, hang, down: up, ms: up * 2 + hang };
   }
   const edge = Math.random() < 0.4; // sometimes off to a screen edge to play there

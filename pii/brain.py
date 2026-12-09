@@ -30,7 +30,9 @@ HISTORY_CHARS = 6000   # recent turns sent with each question
 COMPACT_AT = 9000      # unsummarised turns longer than this get folded into the summary (after answering)
 KEEP_TURNS = 4         # newest turns always kept word for word
 SMALL_MODEL = "gemini-flash-lite-latest"  # chat, summaries, voice
-PLAN_MODEL = "gemini-flash-latest"        # form and screen plans: a wrong plan costs more time than a bigger model
+# form and screen plans. Measured on an 8-field form: Flash took 58-62 s (past the 60 s limit, so "Do it" failed),
+# Flash-Lite 8 s. Small and fast wins: every plan step is checked here and approved by the user anyway.
+PLAN_MODEL = os.environ.get("COMPANION_PLAN_MODEL", SMALL_MODEL)
 
 
 def log(event, **fields):
@@ -113,7 +115,7 @@ def wants_notes(question, notes):
     if PERSONAL.search(question):
         return True
     terms = set(WORD.findall(question.lower())) - STOP
-    names = " ".join(os.path.basename(rel)[:-3].lower() for rel in notes)
+    names = {w for rel in notes for w in WORD.findall(os.path.basename(rel)[:-3].lower())}  # whole words only
     return any(len(t) >= 4 and t in names for t in terms)
 
 
@@ -519,7 +521,8 @@ def act_prompt(request, store, page=None):
                  + '>"}')
     return ("You control a computer for the user, one approved step at a time. The target is " + where + "\n\n"
             "Reply with JSON only, no markdown: {\"say\": \"<one short sentence for the user>\", \"actions\": [...]} "
-            "where each action is one of " + steps + ". Click a field before typing into it. Do not submit or send "
+            "where each action is one of " + steps + ". " + ("Fill fields directly; do not click a field first. " if page
+            else "Click a field before typing into it. ") + "Do not submit or send "
             "unless the request asks to. Personal details are hidden from you: where one is needed, write its "
             "placeholder, for example {{email.primary}} or {{dob|dd/mm/yyyy}}; the computer fills it in. Available "
             "placeholders: " + keys + ". Never fill passwords, card numbers, bank details, PINs or one-time codes: "
@@ -539,6 +542,12 @@ def check_plan(answer, store, page=None):
     for a in plan.get("actions") or []:
         if not isinstance(a, dict):
             continue
+        if isinstance(a.get("ref"), str) and a["ref"].strip().isdigit():
+            a["ref"] = int(a["ref"])  # small models often write the number as text
+        for k in ("x", "y"):
+            if isinstance(a.get(k), str):
+                with contextlib.suppress(ValueError):
+                    a[k] = float(a[k])
         do = a.get("do")
         if page and do in ("fill", "click") and a.get("ref") in refs:
             step = {"do": do, "ref": a["ref"]}
@@ -858,6 +867,7 @@ def selftest():
     assert plan["actions"] == [{"do": "fill", "ref": 1, "value": "+919000012345", "personal": True},
                                {"do": "click", "ref": 2}], plan
     assert len(plan["skipped"]) == 3, plan
+    assert check_plan('{"actions": [{"do": "fill", "ref": "1", "value": "x"}]}', store, page)["actions"][0]["ref"] == 1
     assert not SECRET_KEY.search("passport.number") and SECRET_KEY.search("bank.password")
     screen = check_plan('{"actions": [{"do": "click", "x": 500, "y": 1200}, {"do": "click", "x": 10, "y": 20},'
                         '{"do": "type", "text": "{{name.full}}"}, {"do": "key", "name": "F12"}, {"do": "fill", "ref": 1}]}',
@@ -868,6 +878,7 @@ def selftest():
     assert wants_notes("what's my name?", names) and wants_notes("summarise the quant ps repo", names)
     assert not wants_notes("Hello, I am Rohan", names) and not wants_notes("tell me a joke", names)
     assert wants_notes("which projects have I done?", names)
+    assert not wants_notes("one more ocean fact", {"Plans for tomorrow.md": ""})
     assert not wants_notes("what is a red-black tree?", names) and not wants_notes("how do magnets work", names)
     # chats: stored redacted, history capped, newest turns kept
     global CHATS

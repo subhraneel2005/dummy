@@ -181,6 +181,7 @@ function toggle() {
   touch();
   if (form.hidden || panel.classList.contains("leaving")) {
     cancelFade();
+    art.classList.remove("climb-left", "climb-right"); // the window snaps back down to the floor
     setOpen(true);
     input.focus();
     scrollDown();
