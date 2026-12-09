@@ -5,13 +5,27 @@
 import { BrowserWindow, ipcMain } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, unlinkSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import * as browser from "./browser/window.js";
 
 const scripts = join(import.meta.dirname, "..", "scripts");
 const APPROVE_WAIT = 120_000;
+const LOGS = join(homedir(), ".cache", "claude-companion", "logs");
+
+// timings and counts only (never values, page text or the request), to find where a slow "Do it" spends its time
+function log(event: string, fields: Record<string, unknown> = {}) {
+  try {
+    mkdirSync(LOGS, { recursive: true, mode: 0o700 });
+    const file = join(LOGS, "act.log");
+    try { if (statSync(file).size > 1_000_000) renameSync(file, file + ".1"); } catch {}
+    appendFileSync(file, `${new Date().toISOString()} ${event}` +
+      Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join("") + "\n", { mode: 0o600 });
+  } catch {}
+}
+const secs = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
 
 type Step = { do: "fill" | "click" | "type" | "key"; ref?: number; value?: string; x?: number; y?: number;
   what?: string; text?: string; name?: string; personal?: boolean };
@@ -23,16 +37,18 @@ export type ActContext = {
 
 // ---------- approval cards ----------
 
-let waiting: { id: string; finish: (yes: boolean) => void } | null = null;
+type Decision = "yes" | "no" | "all";
+let waiting: { id: string; finish: (d: Decision) => void } | null = null;
 
-function approve(mascot: BrowserWindow | null, text: string): Promise<boolean> {
-  if (!mascot) return Promise.resolve(false);
+// "all" approves this step and every later one that is not risky (see act below); offered only when steps remain
+function approve(mascot: BrowserWindow | null, text: string, more = 0): Promise<Decision> {
+  if (!mascot) return Promise.resolve("no");
   const id = randomUUID(); // the page can only answer the card it was shown
   mascot.showInactive();
-  mascot.webContents.send("act-card", id, text);
+  mascot.webContents.send("act-card", id, text, more);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => finish(false), APPROVE_WAIT);
-    const finish = (yes: boolean) => {
+    const timer = setTimeout(() => finish("no"), APPROVE_WAIT);
+    const finish = (yes: Decision) => {
       clearTimeout(timer);
       waiting = null;
       if (!mascot.isDestroyed()) mascot.webContents.send("act-card", null, "");
@@ -45,12 +61,14 @@ function approve(mascot: BrowserWindow | null, text: string): Promise<boolean> {
 export function registerAct(mascot: () => BrowserWindow | null) {
   ipcMain.on("companion:act-decide", (event, id: unknown, yes: unknown) => {
     const win = mascot();
-    if (waiting && win && event.sender === win.webContents && id === waiting.id) waiting.finish(yes === true);
+    if (waiting && win && event.sender === win.webContents && id === waiting.id) {
+      waiting.finish(yes === "all" ? "all" : yes === true ? "yes" : "no");
+    }
   });
 }
 
 export function cancelAct() {
-  waiting?.finish(false);
+  waiting?.finish("no");
 }
 
 // ---------- Clawd's browser: dummy's embedded browser, hosted in a window of its own ----------
@@ -157,26 +175,37 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // ---------- the plan ----------
 
 export async function act(text: string, ctx: ActContext): Promise<{ say: string; done: string[]; skipped: string[] } | { error: string }> {
+  const t0 = Date.now();
   const url = text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
   if (url) {
     browserWindow().show();
     await browser.open(url); // opening a page writes nothing: no card (as in dummy)
+    log("page-open", { secs: secs(t0) });
   }
   const onPage = Boolean(pageWin && browser.status().page && !browser.status().page!.url.startsWith("about:"));
   let fields: { ref: number; role: string; name: string }[] = [];
   let plan: Plan;
   if (onPage) {
+    let t = Date.now();
     const snap = await browser.snapshotPage({ includeOffscreen: true });
     fields = snap.nodes.slice(0, 200).map((n) => ({ ref: n.ref, role: n.role, name: n.name.slice(0, 120) }));
+    log("snapshot", { secs: secs(t), nodes: snap.nodes.length, sent: fields.length });
+    t = Date.now();
     plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields } })) as Plan;
+    log("plan", { mode: "page", secs: secs(t), steps: plan.actions?.length ?? 0, error: Boolean(plan.error) });
   } else {
     let image: string;
+    let t = Date.now();
     try {
       image = await fullScreenshot(ctx.mascot());
     } catch (e) {
+      log("screenshot-failed", { secs: secs(t) });
       return { error: (e as Error).message };
     }
+    log("screenshot", { secs: secs(t), kb: Math.round(image.length * 0.75 / 1024) });
+    t = Date.now();
     plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image } })) as Plan;
+    log("plan", { mode: "screen", secs: secs(t), steps: plan.actions?.length ?? 0, error: Boolean(plan.error) });
   }
   if (plan.error) return { error: plan.error };
 
@@ -185,8 +214,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
   const label = (ref?: number) => fields.find((f) => f.ref === ref)?.name || `element ${ref}`;
   let remote: ReturnType<typeof startRemote> | null = null;
   let clicked = false; // on the screen, typing is allowed only into what one of our clicks just focused
+  let all = false; // "Approve all": later safe steps run without a card
+  let waited = 0;
+  const steps = plan.actions ?? [];
   try {
-    for (const step of plan.actions ?? []) {
+    for (const [i, step] of steps.entries()) {
       let card: string;
       if (step.do === "fill") card = `Fill “${label(step.ref)}” with “${step.value}”`;
       else if (step.do === "click" && onPage) {
@@ -206,10 +238,19 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         skipped.push(`${card}: nothing was clicked first, so it could land in the wrong window`);
         continue;
       }
-      if (!(await approve(ctx.mascot(), card))) {
-        skipped.push(`${card} (not approved; stopped here)`);
-        break;
+      // risky steps always get their own card: anything that may submit, and any click on the screen
+      const risky = step.do === "click" && (!onPage || SUBMITS.test(label(step.ref)));
+      if (!all || risky) {
+        const t = Date.now();
+        const d = await approve(ctx.mascot(), card, steps.length - i - 1);
+        waited += Date.now() - t;
+        if (d === "no") {
+          skipped.push(`${card} (not approved; stopped here)`);
+          break;
+        }
+        if (d === "all") all = true;
       }
+      const tStep = Date.now();
 
       if (onPage) {
         if (step.do === "click") await browser.clickRef(step.ref!);
@@ -239,10 +280,12 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         }
         if (step.do === "click") clicked = true;
       }
+      log("step", { do: step.do, secs: secs(tStep) });
       done.push(card);
     }
   } finally {
     remote?.close();
+    log("done", { total: secs(t0), waiting_for_you: (waited / 1000).toFixed(1), done: done.length, skipped: skipped.length });
   }
   return { say: plan.say ?? "", done, skipped };
 }

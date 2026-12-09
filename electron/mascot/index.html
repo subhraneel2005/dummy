@@ -45,6 +45,7 @@
         <div id="act-text"></div>
         <div class="card-buttons">
           <button id="act-no" type="button" class="chip">Deny (stop)</button>
+          <button id="act-all" type="button" class="chip" hidden title="Approve this and the remaining steps; anything that may submit or send still asks">Approve all</button>
           <button id="act-yes" type="button" class="chip accent">Approve</button>
         </div>
       </div>
@@ -71,9 +72,11 @@
       </span>
       <button id="mascot" type="button" aria-label="Ask the companion">
         <span id="art" class="mascot"></span>
+        <span id="hearts" aria-hidden="true"></span>
       </button>
     </div>
   </div>
+  <script src="frames.js"></script>
   <script src="art.js"></script>
   <!-- the Claude mascot, if installed locally (not in git), replaces Sprout -->
   <script src="../node_modules/gsap/dist/gsap.min.js"></script>

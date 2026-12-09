@@ -6,10 +6,13 @@ const doBtn = document.getElementById("do");
 let actId = null;
 let actShownAt = 0;
 
-window.companion.onActCard((id, text) => {
+const actAll = document.getElementById("act-all");
+window.companion.onActCard((id, text, more) => {
   actId = id;
   actBox.hidden = !id;
   if (!id) return;
+  actAll.hidden = !(more > 0);
+  actAll.textContent = `Approve all (${more + 1})`;
   if (form.hidden) setOpen(true);
   bubble.hidden = true; // room for the card
   actText.textContent = text; // textContent: model text is never run as HTML
@@ -17,7 +20,7 @@ window.companion.onActCard((id, text) => {
   Mascot.set(art, "listen");
 });
 
-function decide(yes) {
+function decide(yes) { // true, false or "all"
   if (!actId || Date.now() - actShownAt < 600) return; // a stray double-click must not approve the next card
   window.companion.actDecide(actId, yes);
   actId = null;
@@ -27,6 +30,7 @@ function decide(yes) {
 }
 document.getElementById("act-yes").addEventListener("click", () => decide(true));
 document.getElementById("act-no").addEventListener("click", () => decide(false));
+actAll.addEventListener("click", () => decide("all"));
 
 doBtn.addEventListener("click", async () => {
   if (busy) return;

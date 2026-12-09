@@ -22,7 +22,11 @@ Sprout, an original character (`electron/mascot/art.js`, `art.css`). Open `elect
 - Listening (input open), thinking (leaf twirls), talking (mouth moves while the answer types out), a happy hop when the answer is done, sad on an error.
 - Asleep after 3 minutes unused, woken by hovering over it.
 - Endless motion only while thinking or talking: in a transparent window it cost ~35% CPU, idle is now ~4%.
-- Double-click to pet it: a happy jump; three pets within 3 s make it annoyed (idea and timings from malzinger/clawd-pet, MIT).
+- Pet it: double-click, or stroke it (move the pointer back and forth over it). Pixel hearts float up and it does a
+  happy double-jump; three pets within 3 s make it annoyed (after malzinger/clawd-pet, MIT).
+- While Claude Code works it sits at a laptop and types along; reading → it reads a book or looks around.
+- While you use the laptop it does something every 10-20 s (sweep, conduct, read, juggle, stretch, wave…), walks, and
+  at a screen edge sometimes climbs the wall. Asleep after 10 minutes without you; moving the mouse wakes it.
 - `prefers-reduced-motion` turns all motion off.
 
 ## Set up
@@ -63,6 +67,18 @@ or the panel by its header) and remembers where you left it.
   elements, never as HTML. Earlier questions and answers stay above while the panel is open; closing it or **+**
   clears them from the screen.
 - Enter sends, Shift+Enter adds a line.
+- **Memory.** Chats are kept in `~/.local/share/claude-companion/chats/` (one file per chat, mode 600), in the
+  redacted form the model saw: placeholders, not your details. Recent turns go with each question; when a chat gets
+  long, its older part is summarised by the smallest model after the answer is shown (needs a Gemini key; with agy
+  or Claude Code the session's own memory carries it). Opening the panel shows the current chat (or the newest one
+  from the last 6 hours); **+** starts a new one.
+- **Notes only when needed.** General questions go out with no notes and no vault map. Notes are added when the
+  question is about you ("my…", "have I…", a note's name), or when the model answers `NEED_NOTES`. What you say in
+  the chat comes first; notes are background.
+- **Models.** With the Gemini API: Flash-Lite for chat, summaries and voice; Flash for "Do it" plans, where a wrong
+  plan costs more time than the bigger model. A model chosen in Setup is used for everything.
+- **Logs** (timings and counts only, never text): `~/.cache/claude-companion/logs/brain.log` (route, model, seconds,
+  tokens) and `act.log` (page snapshot, screenshot, plan, each step, and how long the cards waited for you).
 
 ## In the input card
 
@@ -73,7 +89,7 @@ or the panel by its header) and remembers where you left it.
   personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
 - Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
 
-## Do it: fill forms and act on the screen (each step needs your Approve)
+## Do it: fill forms and act on the screen (each step needs your Approve, or "Approve all")
 
 Type what you want in the input, then click **🖱 Do it** instead of pressing Enter.
 
@@ -90,6 +106,8 @@ Type what you want in the input, then click **🖱 Do it** instead of pressing E
 - **Every step is its own card**: "Clawd wants to: Fill “Email” with “…”", **Approve** or **Deny (stop)**.
   The card shows the real value (it stays on this computer). Deny, or 2 minutes without an answer, stops the plan.
   Clicks on buttons such as Submit, Send or Pay are flagged "⚠ This may submit or send".
+- **Approve all (N)** on a card approves that step and the remaining safe ones. Clicks that may submit or send,
+  and any click on the screen, still get their own card.
 - Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes.
   Missing details are skipped and listed ("fill it in your details file").
 - On the screen, typing is allowed only after one of Clawd's own clicks in the same plan, and the mascot hides

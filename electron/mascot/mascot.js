@@ -26,7 +26,17 @@ Mascot.mount(art);
 
 // Battery: GSAP's ticker runs requestAnimationFrame forever once woken. Put it to sleep whenever nothing is
 // running or waiting (a delayed tween counts as waiting); creating a tween wakes it again.
+// Pixel art needs few frames: 20 fps for moves, 12 for the long loops (working, thinking, talking), which
+// is what kept the CPU (and the fan) busy while Claude Code worked for minutes at a time.
+const LOOPS = ["work", "think", "talk"];
 if (window.gsap) {
+  gsap.ticker.fps(20);
+  new MutationObserver(() => {
+    const fps = LOOPS.includes(art.dataset.state) ? 12 : 20;
+    gsap.ticker.fps(fps);
+    window.frameGap = 1000 / fps; // frames.js: request frames at this rate only
+  })
+    .observe(art, { attributes: true, attributeFilter: ["data-state"] });
   gsap.ticker.add(() => {
     if (!gsap.globalTimeline.getChildren(true, true, true).some((t) => !t.paused() && t.progress() < 1)) gsap.ticker.sleep();
   });
@@ -38,6 +48,7 @@ new MutationObserver(() => window.companion.setAsleep(art.dataset.state === "sle
 
 let busy = false;
 let lastUse = Date.now();
+let lastActive = Date.now(); // the user moving the mouse anywhere on screen (the main process watches the cursor)
 let typing = 0;
 
 function setBusy(value) {
@@ -121,6 +132,22 @@ function addUser(text) {
   log.insertBefore(el, bubble);
   updateEmpty();
 }
+// the saved conversation (brain.py keeps chats in ~/.local/share/claude-companion/chats)
+async function loadHistory() {
+  if (busy || log.querySelector(".msg.user")) return;
+  const r = await window.companion.history();
+  if (form.hidden || busy || log.querySelector(".msg.user")) return;
+  for (const t of r.turns ?? []) {
+    addUser(t.q);
+    const old = document.createElement("div");
+    old.className = "msg bot old";
+    old.append(Md.render(t.a));
+    log.insertBefore(old, bubble);
+  }
+  updateEmpty();
+  scrollDown();
+}
+
 function clearChat() {
   typing++;
   log.querySelectorAll(".msg:not(#bubble)").forEach((el) => el.remove());
@@ -157,11 +184,12 @@ function toggle() {
     setOpen(true);
     input.focus();
     scrollDown();
+    loadHistory();
   } else {
     const onlyForm = remindBox.hidden && $("act").hidden;
     const close = () => {
       setOpen(false);
-      clearChat(); // closing also clears filled-in details from the screen
+      clearChat(); // off the screen; the chat itself stays on disk and comes back when the panel opens
     };
     onlyForm ? fadeOut(close) : close();
   }
@@ -218,23 +246,71 @@ mascot.addEventListener("click", (e) => {
   if (e.detail === 0) return toggle(); // Enter/Space on the button: no double-click possible
   if (e.detail === 1) clickTimer = setTimeout(toggle, 250);
 });
-mascot.addEventListener("dblclick", () => {
-  clearTimeout(clickTimer);
+// five pixel hearts float up and fade (clawd-pet's petting), drawn by CSS, removed after their 1.2 s
+const HEART = '<svg viewBox="0 0 7 6" shape-rendering="crispEdges"><path d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg>';
+function hearts() {
+  if (REDUCED) return;
+  const box = $("hearts");
+  for (let i = 0; i < 5; i++) {
+    const h = document.createElement("span");
+    h.className = "heart";
+    h.innerHTML = HEART; // fixed markup from this file
+    h.style.left = 12 + i * 16 + Math.random() * 6 + "%";
+    h.style.setProperty("--dx", (Math.random() * 24 - 12).toFixed(0) + "px");
+    h.style.animationDelay = i * 90 + "ms";
+    box.append(h);
+    setTimeout(() => h.remove(), 1400 + i * 90);
+  }
+}
+function pet() {
   touch();
   const now = Date.now();
   pets = pets.filter((t) => now - t < PET_WINDOW_MS).concat(now);
-  if (!busy) Mascot.play(art, pets.length >= PET_SPAM ? "annoyed" : "hop", 900);
+  const annoyed = pets.length >= PET_SPAM;
+  if (!annoyed) hearts();
+  const state = art.dataset.state;
+  if (busy) return;
+  Mascot.play(art, annoyed ? "annoyed" : "double-jump", 1300);
+  // back to the pose it was in (at the laptop, listening...) once the reaction is over
+  setTimeout(() => art.dataset.state === state && state !== "idle" && Mascot.set(art, state), 1350);
+}
+mascot.addEventListener("dblclick", () => {
+  clearTimeout(clickTimer);
+  pet();
+});
+// stroking: moving the pointer back and forth over Clawd (4 turns within 1.2 s) is petting too
+let stroke = { dir: 0, x: 0, turns: [] , until: 0 };
+mascot.addEventListener("pointermove", (e) => {
+  const dx = e.clientX - stroke.x;
+  if (Math.abs(dx) < 6) return;
+  const dir = Math.sign(dx);
+  stroke.x = e.clientX;
+  if (dir === stroke.dir) return;
+  stroke.dir = dir;
+  const now = Date.now();
+  stroke.turns = stroke.turns.filter((t) => now - t < 1200).concat(now);
+  if (stroke.turns.length >= 4 && now > stroke.until) {
+    stroke = { dir: 0, x: e.clientX, turns: [], until: now + 1500 };
+    pet();
+  }
 });
 mascot.addEventListener("pointerenter", touch);
 window.companion.onToggle(toggle);
 window.companion.onLook((x, y) => {
-  if (art.dataset.state === "sleep" || !mascotBox) return;
+  lastActive = Date.now();
+  if (art.dataset.state === "sleep" && !busy) { // you are back: wake up with a stretch
+    Mascot.set(art, "idle");
+    Mascot.play(art, "stretch", 1300);
+    return;
+  }
+  if (!mascotBox) return;
   const clamp = (v) => Math.round(Math.max(-1, Math.min(1, v)) * 5) / 5;
   Mascot.look(art, clamp((x - mascotBox.left - mascotBox.width / 2) / 400), clamp((y - mascotBox.top - mascotBox.height / 2) / 400));
 });
 $("close").addEventListener("click", () => !form.hidden && toggle());
 $("new").addEventListener("click", () => {
   if (busy) return;
+  window.companion.newChat();
   clearChat();
   input.focus();
 });
@@ -258,37 +334,48 @@ window.companion.onClaude((mood) => {
   clearTimeout(claudeTimer);
   if (mood === "read") {
     Mascot.set(art, "idle");
-    Mascot.play(art, "look-around", 1600);
-  } else if (mood === "type") Mascot.set(art, "talk");
-  else if (mood === "think") Mascot.set(art, "think");
-  else {
+    Mascot.play(art, pick(["read", "look-around"]), 2600);
+  } else if (mood === "type" || mood === "think") {
+    if (art.dataset.state !== "work") Mascot.set(art, "work"); // at the laptop, typing along with Claude
+  } else {
     rest();
-    Mascot.play(art, "hop");
+    Mascot.play(art, pick(["hop", "celebrate"]), 1200);
   }
   claudeTimer = setTimeout(() => !busy && form.hidden && rest(), 6000); // quiet for 6 s: back to idle
 });
 
-// idle life, every 20-40 s: a stroll along the bottom of the screen (sometimes to an edge, where it plays),
-// or a fidget in place; asleep after 10 min without use
+// idle life: every 10-20 s while you are using the laptop, every 25-45 s when you are away. A stroll along the
+// screen (at an edge it may climb the wall), or a move in place. Asleep after 10 minutes without you; moving the
+// mouse wakes it.
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const MOVES = ["look-around", "sway", "hop", "juggle", "stretch", "wave", "sweep", "conduct", "read", "celebrate"];
 const free = () => !busy && panel.hidden && art.dataset.state === "idle";
 let walkingUntil = 0;
 async function stroll() {
   const walk = await window.companion.stroll(); // null when walking is off or there is no room
   if (!walk || !free()) return false;
   walkingUntil = Date.now() + walk.ms;
+  if (walk.climb) { // up the screen edge, a look around up there, and back down
+    art.classList.add("climb-" + walk.climb);
+    Mascot.play(art, "climb-up", walk.up);
+    setTimeout(() => Mascot.play(art, "look-around", walk.hang), walk.up);
+    setTimeout(() => Mascot.play(art, "climb-down", walk.down), walk.up + walk.hang);
+    setTimeout(() => art.classList.remove("climb-" + walk.climb), walk.ms);
+    return true;
+  }
   Mascot.play(art, "walk-" + walk.dir, walk.ms);
-  if (walk.edge) setTimeout(() => free() && Mascot.play(art, pick(["juggle", "stretch", "celebrate", "look-around"]), 1600), walk.ms + 300);
+  if (walk.edge) setTimeout(() => free() && Mascot.play(art, pick(["juggle", "stretch", "celebrate", "look-around", "sweep"]), 2600), walk.ms + 300);
   return true;
 }
 (function idle() {
+  const active = Date.now() - lastActive < 60000;
   setTimeout(async () => {
-    if (free()) {
-      if (Date.now() - lastUse > SLEEP_AFTER) Mascot.set(art, "sleep");
-      else if (!(Math.random() < 0.4 && (await stroll()))) Mascot.play(art, pick(["look-around", "sway", "hop", "juggle", "stretch", "wave"]), 1600);
+    if (free() && Date.now() >= walkingUntil) {
+      if (Date.now() - Math.max(lastUse, lastActive) > SLEEP_AFTER) Mascot.set(art, "sleep");
+      else if (!(Math.random() < 0.35 && (await stroll()))) Mascot.play(art, pick(MOVES), 2600);
     }
     idle();
-  }, 20000 + Math.random() * 20000);
+  }, active ? 10000 + Math.random() * 10000 : 30000 + Math.random() * 20000);
 })();
 
 // ---------- reminders: Clawd waves to call you, then shows a small card ----------

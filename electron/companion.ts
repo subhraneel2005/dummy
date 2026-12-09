@@ -35,6 +35,7 @@ let stopWatch: (() => void) | null = null;
 let files: { path: string; icon: NativeImage }[] = [];
 let shot: string | null = null; // the screenshot waiting to go with the next question (base64 PNG)
 let lastAnswer = "";
+let chatId: string | null = null; // the conversation the next question continues (brain.py keeps it on disk)
 let speaker: ReturnType<typeof spawn> | null = null;
 
 function vaultReal() {
@@ -191,28 +192,46 @@ function stopWalk() {
   walkTimer = null;
 }
 
+// a walk is a list of legs; each slides the window with ease-in-out, pauses included (dx = dy = 0)
+function runWalk(start: { x: number; y: number }, legs: { dx: number; dy: number; ms: number }[]) {
+  let i = 0, t0 = Date.now(), from = { ...start };
+  walkTimer = setInterval(() => {
+    if (!win) return stopWalk();
+    const leg = legs[i]!;
+    const t = Math.min(1, (Date.now() - t0) / leg.ms);
+    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // no lurch at start or stop
+    if (leg.dx || leg.dy) win.setPosition(Math.round(from.x + leg.dx * e), Math.round(from.y + leg.dy * e));
+    if (t < 1) return;
+    from = { x: from.x + leg.dx, y: from.y + leg.dy };
+    t0 = Date.now();
+    if (++i >= legs.length) {
+      stopWalk();
+      onMoved();
+    }
+  }, 50); // 20 moves a second: smooth enough at walking pace, and each move costs XWayland a round trip
+}
+
 function stroll() {
   if (!win || walkTimer || !settings.roam) return null;
   const b = win.getBounds();
   if (panelOpen) return null; // the input or a card is open
   const wa = screen.getDisplayMatching(b).workArea;
   const minX = wa.x, maxX = wa.x + wa.width - b.width;
+  // at a side edge: sometimes climb the wall, look around up there, and come back down
+  const wall = b.x <= minX + 2 ? "left" : b.x >= maxX - 2 ? "right" : null;
+  const room = b.y - wa.y - 20;
+  if (wall && room > 120 && Math.random() < 0.5) {
+    const rise = Math.round(120 + Math.random() * Math.min(room - 120, 280));
+    const up = (rise / (WALK_SPEED * 0.85)) * 1000, hang = 1800; // climbing is a bit slower than walking
+    runWalk(b, [{ dx: 0, dy: -rise, ms: up }, { dx: 0, dy: 0, ms: hang }, { dx: 0, dy: rise, ms: up }]);
+    return { climb: wall, up, hang, down: up, ms: up * 2 + hang };
+  }
   const edge = Math.random() < 0.4; // sometimes off to a screen edge to play there
   const target = edge ? (Math.random() < 0.5 ? minX : maxX) : Math.round(minX + Math.random() * (maxX - minX));
   const dist = target - b.x;
   if (Math.abs(dist) < 40) return null;
   const ms = (Math.abs(dist) / WALK_SPEED) * 1000;
-  const start = Date.now();
-  walkTimer = setInterval(() => {
-    if (!win) return stopWalk();
-    const t = Math.min(1, (Date.now() - start) / ms);
-    const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in and out: no lurch at start or stop
-    win.setPosition(Math.round(b.x + dist * e), win.getBounds().y);
-    if (t >= 1) {
-      stopWalk();
-      onMoved();
-    }
-  }, 33);
+  runWalk(b, [{ dx: dist, dy: 0, ms }]);
   return { dir: dist < 0 ? "left" : "right", ms, edge };
 }
 
@@ -244,13 +263,14 @@ function followCursor() {
   if (look !== lastLook) win.webContents.send("look", dx, dy);
   lastLook = look;
 }
+// awake: 8 checks a second for the eyes; asleep: one every 2 s, only to notice you are back
+let pollEvery = 0;
 function updatePolling() {
-  const want = Boolean(win?.isVisible()) && !asleep;
-  if (want && !poll) poll = setInterval(followCursor, 125);
-  if (!want && poll) {
-    clearInterval(poll);
-    poll = null;
-  }
+  const every = !win?.isVisible() ? 0 : asleep ? 2000 : 125;
+  if (every === pollEvery) return;
+  if (poll) clearInterval(poll);
+  poll = every ? setInterval(followCursor, every) : null;
+  pollEvery = every;
 }
 
 // ---------- brain process ----------
@@ -333,7 +353,7 @@ function request(msg: object): Promise<unknown> {
 function ask(question: string): Promise<unknown> {
   const image = shot ? { mime: "image/png", data: shot } : undefined;
   shot = null; // a screenshot goes with one question only
-  return request({ question, image });
+  return request({ question, image, chat: chatId });
 }
 
 // GNOME's own picker via the screenshot portal. The mascot hides meanwhile so it is not in the picture;
@@ -525,6 +545,7 @@ function registerIpc() {
         } catch {} // moved or deleted since the answer: no icon for it
       }
       lastAnswer = (reply as { answer?: string }).answer ?? "";
+      chatId = (reply as { chat?: string }).chat ?? chatId;
       return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
     } finally {
       busy = false;
@@ -564,6 +585,19 @@ function registerIpc() {
     }
   });
   ipcMain.handle("companion:stroll", () => stroll());
+  // the conversation to show when the panel opens: the current one, or the newest recent one on disk
+  ipcMain.handle("companion:history", async () => {
+    if (busy) return { turns: [] };
+    busy = true;
+    try {
+      const r = (await request({ history: chatId })) as { chat?: string | null; turns?: unknown[] };
+      chatId = r.chat ?? null;
+      return r;
+    } finally {
+      busy = false;
+    }
+  });
+  ipcMain.on("companion:new-chat", () => (chatId = null));
   ipcMain.on("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
   ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   ipcMain.handle("companion:speak", () => speak(lastAnswer));

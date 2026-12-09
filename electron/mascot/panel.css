@@ -28,6 +28,13 @@ body[data-h="left"] .row { flex-direction: row-reverse; }
 #mascot { background: none; border: 0; padding: 0; cursor: pointer; border-radius: 16px; transition: transform .18s ease; }
 #mascot:hover { transform: translateY(-2px); }
 #mascot:active { transform: translateY(0) scale(.96); }
+#mascot { position: relative; }
+#art { transition: transform .35s ease; }
+#art.climb-right { transform: rotate(-90deg); } /* feet on the right screen edge */
+#art.climb-left { transform: rotate(90deg); }
+#hearts { position: absolute; inset: 0; pointer-events: none; }
+.heart { position: absolute; top: 28%; width: 14px; height: 12px; fill: #e85478; animation: heart 1.2s ease-out both; }
+@keyframes heart { from { opacity: .95; transform: translate(0, 0); } to { opacity: 0; transform: translate(var(--dx), -42px); } }
 #mascot:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #drag { -webkit-app-region: drag; cursor: grab; width: 14px; padding: 18px 2px; fill: var(--muted); opacity: 0; transition: opacity .2s; }
 #stage:hover #drag, #panel:not([hidden]) ~ .row #drag { opacity: .7; }
@@ -141,6 +148,7 @@ button:focus-visible, .composer:focus-within { outline: none; }
 button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 
 @media (prefers-reduced-motion: reduce) {
-  #panel, #panel.leaving, .reveal > *, .dots i { animation: none !important; }
+  #panel, #panel.leaving, .reveal > *, .dots i, .heart { animation: none !important; }
+  #art { transition: none; }
   #mascot, .chip, .send { transition: none; }
 }
