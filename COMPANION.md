@@ -22,6 +22,7 @@ Sprout, an original character (`electron/mascot/art.js`, `art.css`). Open `elect
 - Listening (input open), thinking (leaf twirls), talking (mouth moves while the answer types out), a happy hop when the answer is done, sad on an error.
 - Asleep after 3 minutes unused, woken by hovering over it.
 - Endless motion only while thinking or talking: in a transparent window it cost ~35% CPU, idle is now ~4%.
+- Double-click to pet it: a happy jump; three pets within 3 s make it annoyed (idea and timings from malzinger/clawd-pet, MIT).
 - `prefers-reduced-motion` turns all motion off.
 
 ## Set up

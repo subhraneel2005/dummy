@@ -77,8 +77,24 @@ function speak(text) {
   tick();
 }
 
-mascot.addEventListener("click", toggle);
-mascot.addEventListener("pointerenter", touch);
+// Petting, after malzinger/clawd-pet (MIT): a double-click is a pet and gets a happy jump;
+// 3 pets within 3 s make it annoyed. A single click still opens the input, 250 ms later,
+// so a double-click never toggles it.
+const PET_WINDOW_MS = 3000;
+const PET_SPAM = 3;
+let pets = [];
+let clickTimer = 0;
+mascot.addEventListener("click", (e) => {
+  if (e.detail === 0) return toggle(); // Enter/Space on the button: no double-click possible
+  if (e.detail === 1) clickTimer = setTimeout(toggle, 250);
+});
+mascot.addEventListener("dblclick", () => {
+  clearTimeout(clickTimer);
+  touch();
+  const now = Date.now();
+  pets = pets.filter((t) => now - t < PET_WINDOW_MS).concat(now);
+  if (!busy) Mascot.play(art, pets.length >= PET_SPAM ? "annoyed" : "hop", 900);
+});mascot.addEventListener("pointerenter", touch);
 window.companion.onToggle(toggle);
 window.companion.onLook((dx, dy) => art.dataset.state !== "sleep" && Mascot.look(art, dx, dy));
 document.addEventListener("keydown", (e) => {
