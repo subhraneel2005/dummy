@@ -4,6 +4,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child
 import { readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
 import { join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
+import { act, registerAct } from "./companion-act.js";
 import {
   hasSecret, isFirstRun, loadSettings, readSecret, saveSecret, saveSettings, type Backend, type Settings,
 } from "./companion-settings.js";
@@ -423,6 +424,23 @@ function registerIpc() {
       }
       lastAnswer = (reply as { answer?: string }).answer ?? "";
       return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
+    } finally {
+      busy = false;
+      buildMenu();
+    }
+  });
+
+  // "Do it": fill a form in Clawd's browser or act on the screen, each step approved on a card (companion-act.ts)
+  registerAct(() => win);
+  ipcMain.handle("companion:act", async (_event, text: unknown) => {
+    if (typeof text !== "string" || !text.trim() || text.length > 4000) return { error: "Empty or too long." };
+    if (busy) return { error: "Still busy with the last one." };
+    busy = true;
+    buildMenu();
+    try {
+      return await act(text, { request, mascot: () => win });
+    } catch (e) {
+      return { error: (e as Error).message };
     } finally {
       busy = false;
       buildMenu();

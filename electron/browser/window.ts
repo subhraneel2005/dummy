@@ -502,6 +502,14 @@ export function typeRef(ref: number, text: string, submit = false): Promise<Page
   })
 }
 
+/** Runs a function on a snapshot ref's node (`this` = the element) and returns its JSON result. */
+export function callRef<T>(ref: number, functionDeclaration: string, args: unknown[] = []): Promise<T> {
+  return mutex.run(async () => {
+    const session = await activeSession()
+    return session.callOn<T>(refs.resolve(ref), functionDeclaration, args)
+  })
+}
+
 export function go(direction: "back" | "forward" | "reload"): Promise<PageInfo> {
   return mutex.run(async () => {
     if (!view) throw new BrowserNotReadyError("no-window")

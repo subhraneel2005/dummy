@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Screen control through the xdg RemoteDesktop portal (works on GNOME Wayland, needs no root and no daemon).
+
+GNOME asks the user to allow it each time this starts (no restore token is kept) and shows a sharing indicator
+in the top bar while it runs. The session ends when this process exits.
+
+It does only what the companion's main process sends, one JSON line at a time; the main process sends a line
+only after the user approved that exact action:
+  {"click": [x, y]}   x, y from 0 to 1000 across the whole monitor (left/top = 0)
+  {"type": "text"}    typed into whatever has focus
+  {"key": "Tab"}      one key from KEYS
+Replies one JSON line each: first {"ready": true, "size": [w, h]} or {"error": ...}, then {"ok": true} or {"error": ...}.
+
+remote.py selftest   checks the pure parts (no portal)
+"""
+import json
+import secrets
+import sys
+import time
+
+KEYS = {"Tab": 0xFF09, "Return": 0xFF0D, "Enter": 0xFF0D, "Escape": 0xFF1B, "BackSpace": 0xFF08, "Delete": 0xFFFF,
+        "Up": 0xFF52, "Down": 0xFF54, "Left": 0xFF51, "Right": 0xFF53, "Home": 0xFF50, "End": 0xFF57,
+        "Page_Up": 0xFF55, "Page_Down": 0xFF56, "space": 0x20}
+SHIFT = 0xFFE1
+BTN_LEFT = 0x110  # linux/input-event-codes.h
+# characters that need Shift on a US layout; the portal presses the key, not the character
+SHIFTED = set('~!@#$%^&*()_+{}|:"<>?') | set("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def keysym(ch):
+    if ch == "\n":
+        return KEYS["Return"]
+    if ch == "\t":
+        return KEYS["Tab"]
+    o = ord(ch)
+    return o if 0x20 <= o <= 0x7E else 0x01000000 + o  # X11 keysyms: Latin-1 as is, other Unicode offset
+
+
+def scale(n, size):
+    """0..1000 -> pixels inside the stream, clamped to the screen."""
+    return max(0.0, min(size - 1.0, float(n) * size / 1000.0))
+
+
+def selftest():
+    assert keysym("a") == 0x61 and keysym("@") == 0x40 and keysym("\n") == 0xFF0D and keysym("é") == 0x10000E9
+    assert scale(500, 1920) == 960 and scale(1000, 1080) == 1079 and scale(-5, 100) == 0
+    assert "@" in SHIFTED and "a" not in SHIFTED
+    print("selftest ok")
+
+
+def main():
+    import gi
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    sender = bus.get_unique_name()[1:].replace(".", "_")
+    desktop, path = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    RD, SC = "org.freedesktop.portal.RemoteDesktop", "org.freedesktop.portal.ScreenCast"
+
+    def reply(obj):
+        print(json.dumps(obj), flush=True)
+
+    def request(iface, method, fmt, args, options, timeout=120):
+        """Portal calls answer later with a Response signal on a request object we name ourselves."""
+        token = "companion" + secrets.token_hex(4)
+        handle = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+        loop, out = GLib.MainLoop(), {}
+
+        def on_response(_c, _s, _p, _i, _sig, params):
+            out["code"], out["results"] = params.unpack()
+            loop.quit()
+
+        sub = bus.signal_subscribe(desktop, "org.freedesktop.portal.Request", "Response", handle, None,
+                                   Gio.DBusSignalFlags.NO_MATCH_RULE, on_response)
+        options = {**options, "handle_token": GLib.Variant("s", token)}
+        bus.call_sync(desktop, path, iface, method, GLib.Variant(fmt, (*args, options)), None,
+                      Gio.DBusCallFlags.NONE, -1, None)
+        GLib.timeout_add_seconds(timeout, loop.quit)
+        loop.run()
+        bus.signal_unsubscribe(sub)
+        if out.get("code") != 0:
+            raise RuntimeError(f"{method}: {'not allowed' if out else 'no answer'}")
+        return out["results"]
+
+    def notify(method, fmt, *args):
+        bus.call_sync(desktop, path, RD, method, GLib.Variant(fmt, (session, {}, *args)), None,
+                      Gio.DBusCallFlags.NONE, -1, None)
+
+    def press(sym, down):
+        notify("NotifyKeyboardKeysym", "(oa{sv}iu)", sym, 1 if down else 0)
+
+    try:
+        session = request(RD, "CreateSession", "(a{sv})", (),
+                          {"session_handle_token": GLib.Variant("s", "companion" + secrets.token_hex(4))})["session_handle"]
+        # absolute clicks need a screen-cast stream: its node id names the screen the coordinates are on
+        request(SC, "SelectSources", "(oa{sv})", (session,), {"types": GLib.Variant("u", 1),  # one monitor
+                                                              "multiple": GLib.Variant("b", False)})
+        request(RD, "SelectDevices", "(oa{sv})", (session,), {"types": GLib.Variant("u", 3)})  # keyboard + pointer
+        started = request(RD, "Start", "(osa{sv})", (session, ""), {}, timeout=180)  # GNOME's allow dialog
+        if started.get("devices", 0) & 3 != 3:  # GNOME's dialog has its own "allow remote interaction" switch
+            raise RuntimeError("keyboard and mouse were not allowed (turn on remote interaction in GNOME's dialog)")
+        node, props = started["streams"][0]
+        width, height = props["size"]
+    except Exception as e:
+        return reply({"error": f"Screen control not started: {e}"})
+    reply({"ready": True, "size": [width, height]})
+
+    for line in sys.stdin:  # EOF: the companion closed us; the session ends with this connection
+        try:
+            msg = json.loads(line)
+            if "click" in msg:
+                x, y = msg["click"]
+                notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", node, scale(x, width), scale(y, height))
+                time.sleep(0.05)
+                notify("NotifyPointerButton", "(oa{sv}iu)", BTN_LEFT, 1)
+                notify("NotifyPointerButton", "(oa{sv}iu)", BTN_LEFT, 0)
+            elif "type" in msg:
+                for ch in str(msg["type"]):
+                    shift = ch in SHIFTED
+                    if shift:
+                        press(SHIFT, True)
+                    press(keysym(ch), True)
+                    press(keysym(ch), False)
+                    if shift:
+                        press(SHIFT, False)
+                    time.sleep(0.01)
+            elif "key" in msg:
+                if msg["key"] not in KEYS:
+                    raise ValueError(f"unknown key {msg['key']!r}")
+                press(KEYS[msg["key"]], True)
+                press(KEYS[msg["key"]], False)
+            reply({"ok": True})
+        except Exception as e:
+            reply({"error": f"{type(e).__name__}: {e}"})
+
+
+if __name__ == "__main__":
+    selftest() if sys.argv[1:] == ["selftest"] else main()

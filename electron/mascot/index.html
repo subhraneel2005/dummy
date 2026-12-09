@@ -43,10 +43,19 @@
       <button id="remind-done" type="button" class="tool">Done 💧</button>
     </div>
   </div>
+  <div id="act" class="card" role="alertdialog" aria-labelledby="act-text" hidden>
+    <div style="font-size:12px;color:#9fb7b5;margin-bottom:4px">Clawd wants to:</div>
+    <div id="act-text" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>
+    <div class="tools" style="margin:8px 0 0; justify-content:flex-end">
+      <button id="act-no" type="button" class="tool">Deny (stop)</button>
+      <button id="act-yes" type="button" class="tool">Approve</button>
+    </div>
+  </div>
   <form id="form" class="card" hidden>
     <div class="tools">
       <button id="mic" type="button" class="tool" title="Speak your question; click again to stop">🎤 Speak</button>
       <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">📷 Screen</button>
+      <button id="do" type="button" class="tool" title="Fill a form or act on the screen; every step asks you first">🖱 Do it</button>
       <span id="shot-chip" hidden>screenshot attached <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
     </div>
     <input id="input" aria-label="Ask the companion" placeholder="Ask, then press Enter" maxlength="4000" autocomplete="off">
@@ -62,5 +71,6 @@
   <script src="../node_modules/gsap/dist/gsap.min.js"></script>
   <script src="claude/claude-art.js"></script>
   <script src="mascot.js"></script>
+  <script src="act.js"></script>
 </body>
 </html>

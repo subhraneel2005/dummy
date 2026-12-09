@@ -1,0 +1,85 @@
+/**
+ * Form-filling smoke test: `npm run build && npx electron scripts/companion-act-smoke.mjs`
+ *
+ * Runs the real "Do it" path (companion-act.ts) on a local test form, with a hand-written model plan pushed
+ * through brain.py's real check_plan + fill code and a fake details store (no real personal data). A stand-in
+ * mascot page approves every card except the submit, which it denies. Checks: values landed (text, dropdown,
+ * date), the password field was refused, the denied submit did not run, and the cards stopped at the denial.
+ */
+import { BrowserWindow, app } from "electron";
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
+import { join } from "node:path";
+
+app.on("window-all-closed", () => {});
+const here = import.meta.dirname;
+const FORM = `<!doctype html><title>Test form</title>
+<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
+  <label>Full name <input id="name"></label>
+  <label>Country <select id="country"><option value="">Pick</option><option value="in">India</option><option value="us">USA</option></select></label>
+  <label>Date of birth <input id="dob" type="date"></label>
+  <label>Password <input id="pw" type="password"></label>
+  <button>Submit</button>
+</form>`;
+const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03" }; // fake
+
+const failures = [];
+const check = (label, ok, detail = "") => {
+  console.log(`  ${ok ? "ok  " : "FAIL"} ${label}${ok || !detail ? "" : ` — ${detail}`}`);
+  if (!ok) failures.push(label);
+};
+
+async function run() {
+  const server = createServer((_q, r) => r.end(FORM)).listen(0, "127.0.0.1");
+  await new Promise((r) => server.once("listening", r));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+
+  // stand-in for the mascot page: the real preload, auto-answering cards
+  const mascot = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
+  await mascot.loadURL("data:text/html," + encodeURIComponent(`<script>
+    window.companion.onActCard((id, text) => id && setTimeout(() => window.companion.actDecide(id, !text.includes("Submit")), 20));
+  </script>`));
+
+  const { act, registerAct } = await import("../dist/companion-act.js");
+  const browser = await import("../dist/browser/window.js");
+  registerAct(() => mascot);
+  let sentToModel = "";
+  const request = async (msg) => {
+    sentToModel = JSON.stringify(msg);
+    const ref = (name) => msg.page.fields.find((f) => f.name.includes(name))?.ref;
+    const raw = JSON.stringify({ say: "Filling it in.", actions: [
+      { do: "fill", ref: ref("Full name"), value: "{{name.full}}" },
+      { do: "fill", ref: ref("Country"), value: "{{address.country}}" },
+      { do: "fill", ref: ref("Date of birth"), value: "{{dob}}" },
+      { do: "fill", ref: ref("Password"), value: "{{name.full}}" }, // must be refused by the page-side guard
+      { do: "click", ref: ref("Submit") },
+    ] });
+    const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(here, "..", "..", "pii"))}); import brain
+d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"], d["page"])))`;
+    return JSON.parse(execFileSync("python3", ["-I", "-c", py], { input: JSON.stringify({ raw, store: STORE, page: msg.page }) }));
+  };
+
+  const r = await act(`fill my details at ${url}`, { request, mascot: () => mascot });
+  console.log("result", JSON.stringify({ done: r.done?.length, skipped: r.skipped?.length, error: r.error }));
+  const snap = await browser.snapshotPage({ includeOffscreen: true });
+  const value = (name) => browser.callRef(snap.nodes.find((n) => n.name.includes(name)).ref, "function () { return this.value }");
+  check("text field filled from the store", (await value("Full name")) === "Test Person");
+  check("dropdown matched by option text", (await value("Country")) === "in");
+  check("date set in code", (await value("Date of birth")) === "2001-02-03");
+  check("password field left empty", (await value("Password")) === "");
+  check("password refusal reported", r.skipped.some((s) => s.includes("password")), r.skipped.join(" | "));
+  check("denied submit did not run", browser.pageInfo().title === "Test form", browser.pageInfo().title);
+  check("denial stopped the plan", r.skipped.some((s) => s.includes("not approved")) && r.done.length === 3, JSON.stringify(r));
+  check("model saw no stored value", !sentToModel.includes("Test Person") && !sentToModel.includes("2001"));
+  server.close();
+}
+
+app.whenReady().then(async () => {
+  try {
+    await run();
+  } catch (e) {
+    check("ran without throwing", false, e.stack);
+  }
+  console.log(failures.length ? `${failures.length} FAILED` : "all ok");
+  app.exit(failures.length ? 1 : 0);
+});

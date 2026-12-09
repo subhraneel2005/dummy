@@ -15,7 +15,9 @@
     "test:terminal": "npm run build && electron scripts/terminal-smoke.mjs",
     "test:approvals": "node --experimental-strip-types scripts/approval-smoke.mjs",
     "test:backends": "node --experimental-strip-types scripts/browser-backends-smoke.mjs",
-    "test": "npm run test:providers && npm run test:approvals && npm run test:backends && npm run build && electron scripts/browser-smoke.mjs && electron scripts/terminal-smoke.mjs"
+    "test": "npm run test:providers && npm run test:approvals && npm run test:backends && npm run build && electron scripts/browser-smoke.mjs && electron scripts/terminal-smoke.mjs",
+    "test:act": "npm run build && electron scripts/companion-act-smoke.mjs && python3 -I scripts/remote.py selftest && python3 -B ../pii/brain.py selftest",
+    "test:remote-live": "python3 -I scripts/remote-smoke.py"
   },
   "keywords": [],
   "author": "",

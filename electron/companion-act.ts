@@ -1,0 +1,248 @@
+// "Do it": form filling in Clawd's own browser window, and screen control through the RemoteDesktop portal.
+// The model plans once, from placeholders only (pii/brain.py fills the values locally). Every step is then
+// shown on a card in the mascot window and runs only after the user clicks Approve for that exact step.
+// A deny or a 2-minute silence stops the whole plan. Nothing that happens afterwards goes back to the model.
+import { BrowserWindow, ipcMain } from "electron";
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import * as browser from "./browser/window.js";
+
+const scripts = join(import.meta.dirname, "..", "scripts");
+const APPROVE_WAIT = 120_000;
+
+type Step = { do: "fill" | "click" | "type" | "key"; ref?: number; value?: string; x?: number; y?: number;
+  what?: string; text?: string; name?: string; personal?: boolean };
+type Plan = { say?: string; actions?: Step[]; skipped?: string[]; error?: string };
+export type ActContext = {
+  request: (msg: object) => Promise<unknown>; // the brain, one request at a time
+  mascot: () => BrowserWindow | null;
+};
+
+// ---------- approval cards ----------
+
+let waiting: { id: string; finish: (yes: boolean) => void } | null = null;
+
+function approve(mascot: BrowserWindow | null, text: string): Promise<boolean> {
+  if (!mascot) return Promise.resolve(false);
+  const id = randomUUID(); // the page can only answer the card it was shown
+  mascot.showInactive();
+  mascot.webContents.send("act-card", id, text);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish(false), APPROVE_WAIT);
+    const finish = (yes: boolean) => {
+      clearTimeout(timer);
+      waiting = null;
+      if (!mascot.isDestroyed()) mascot.webContents.send("act-card", null, "");
+      resolve(yes);
+    };
+    waiting = { id, finish };
+  });
+}
+
+export function registerAct(mascot: () => BrowserWindow | null) {
+  ipcMain.on("companion:act-decide", (event, id: unknown, yes: unknown) => {
+    const win = mascot();
+    if (waiting && win && event.sender === win.webContents && id === waiting.id) waiting.finish(yes === true);
+  });
+}
+
+export function cancelAct() {
+  waiting?.finish(false);
+}
+
+// ---------- Clawd's browser: dummy's embedded browser, hosted in a window of its own ----------
+
+let pageWin: BrowserWindow | null = null;
+
+function browserWindow() {
+  if (pageWin) return pageWin;
+  const w = new BrowserWindow({ width: 1100, height: 800, title: "Clawd's browser", autoHideMenuBar: true });
+  pageWin = w;
+  browser.setHostWindow(w);
+  const fit = () => {
+    const [width = 0, height = 0] = w.getContentSize();
+    browser.setBounds({ x: 0, y: 0, width, height });
+  };
+  w.on("resize", fit);
+  fit();
+  w.on("closed", () => {
+    browser.setHostWindow(null);
+    browser.close();
+    pageWin = null;
+  });
+  return w;
+}
+
+// what the page says about a field; runs in the page with `this` = the element
+const FIELD_INFO = `function () {
+  const a = (n) => (this.getAttribute && this.getAttribute(n)) || "";
+  const labels = this.labels ? [...this.labels].map((l) => l.textContent).join(" ") : "";
+  return { type: String(this.type || "").toLowerCase(),
+    hint: [a("name"), a("id"), a("autocomplete"), a("aria-label"), a("placeholder"), labels].join(" ") };
+}`;
+
+// Dropdowns, dates and checkboxes are set in code (typing keys into them does not work); text fields are
+// cleared and then typed into. Returns "" when done, "type" when the caller should type, or a reason.
+const SET_VALUE = `function (v) {
+  const fire = () => { this.dispatchEvent(new Event("input", { bubbles: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true })); return ""; };
+  if (this.tagName === "SELECT") {
+    const want = v.trim().toLowerCase(), opts = [...this.options];
+    const o = opts.find((o) => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want)
+      || opts.find((o) => o.text.trim().toLowerCase().startsWith(want));
+    if (!o) return "no option matches";
+    this.value = o.value;
+    return fire();
+  }
+  if (this.type === "checkbox" || this.type === "radio") {
+    if (this.checked !== /^(true|yes|on|1|checked)$/i.test(v.trim())) this.click();
+    return "";
+  }
+  if (["date", "month", "week", "time", "datetime-local", "color", "range"].includes(this.type)) {
+    this.value = v;
+    return this.value === v ? fire() : "the field did not take that value";
+  }
+  if ("value" in this) this.value = "";
+  return "type";
+}`;
+
+/** Fields the companion never types into, whatever the plan says. Exported for the test. */
+export function secretField(info: { type: string; hint: string }) {
+  return info.type === "password" || /\bcc-|password|one-time-code/i.test(info.hint) ||
+    /pass(word|code)?\b|cvv|cvc|card.?(num|no)|iban|otp|\bpin\b(?!\s*code)/i.test(info.hint);
+}
+
+const SUBMITS = /submit|send|pay|buy|order|sign ?up|register|confirm|place|apply|save|post|delete/i;
+
+// ---------- screen control helper (electron/scripts/remote.py) ----------
+
+function startRemote() {
+  const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const r = await lines.next();
+    if (r.done) throw new Error("screen control stopped");
+    return JSON.parse(r.value) as { ok?: true; ready?: true; error?: string };
+  };
+  return {
+    ready: next(),
+    send: (msg: object) => {
+      proc.stdin.write(JSON.stringify(msg) + "\n");
+      return next();
+    },
+    close: () => proc.stdin.end(), // the portal session ends with the process
+  };
+}
+
+function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
+  mascot?.hide(); // not in the picture
+  return new Promise((resolve, reject) =>
+    execFile("python3", ["-I", join(scripts, "screenshot.py"), "--full"], { timeout: 60_000 }, (err, out) => {
+      mascot?.showInactive();
+      const path = out.trim();
+      if (err || !path) return reject(new Error("Screenshot failed or was refused."));
+      try {
+        resolve(readFileSync(path).toString("base64"));
+      } finally {
+        try { unlinkSync(path); } catch {}
+      }
+    }));
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- the plan ----------
+
+export async function act(text: string, ctx: ActContext): Promise<{ say: string; done: string[]; skipped: string[] } | { error: string }> {
+  const url = text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
+  if (url) {
+    browserWindow().show();
+    await browser.open(url); // opening a page writes nothing: no card (as in dummy)
+  }
+  const onPage = Boolean(pageWin && browser.status().page && !browser.status().page!.url.startsWith("about:"));
+  let fields: { ref: number; role: string; name: string }[] = [];
+  let plan: Plan;
+  if (onPage) {
+    const snap = await browser.snapshotPage({ includeOffscreen: true });
+    fields = snap.nodes.slice(0, 200).map((n) => ({ ref: n.ref, role: n.role, name: n.name.slice(0, 120) }));
+    plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields } })) as Plan;
+  } else {
+    let image: string;
+    try {
+      image = await fullScreenshot(ctx.mascot());
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+    plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image } })) as Plan;
+  }
+  if (plan.error) return { error: plan.error };
+
+  const done: string[] = [];
+  const skipped = [...(plan.skipped ?? [])];
+  const label = (ref?: number) => fields.find((f) => f.ref === ref)?.name || `element ${ref}`;
+  let remote: ReturnType<typeof startRemote> | null = null;
+  let clicked = false; // on the screen, typing is allowed only into what one of our clicks just focused
+  try {
+    for (const step of plan.actions ?? []) {
+      let card: string;
+      if (step.do === "fill") card = `Fill “${label(step.ref)}” with “${step.value}”`;
+      else if (step.do === "click" && onPage) {
+        card = `Click “${label(step.ref)}” on the page` + (SUBMITS.test(label(step.ref)) ? "\n⚠ This may submit or send." : "");
+      } else if (step.do === "click") card = `Click “${step.what || "?"}” on the screen (${Math.round(step.x! / 10)}% across, ${Math.round(step.y! / 10)}% down)`;
+      else if (step.do === "type") card = `Type “${step.text}” into the field just clicked`;
+      else card = `Press ${step.name}`;
+
+      if (onPage && step.do === "fill") {
+        const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
+        if (secretField(info)) {
+          skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+          continue;
+        }
+      }
+      if (!onPage && step.do !== "click" && !clicked) {
+        skipped.push(`${card}: nothing was clicked first, so it could land in the wrong window`);
+        continue;
+      }
+      if (!(await approve(ctx.mascot(), card))) {
+        skipped.push(`${card} (not approved; stopped here)`);
+        break;
+      }
+
+      if (onPage) {
+        if (step.do === "click") await browser.clickRef(step.ref!);
+        else {
+          const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
+          if (r === "type") await browser.typeRef(step.ref!, step.value!);
+          else if (r) {
+            skipped.push(`“${label(step.ref)}”: ${r}`);
+            continue;
+          }
+        }
+      } else {
+        if (!remote) {
+          remote = startRemote(); // GNOME asks once per plan; the user allows it there
+          const r = await remote.ready;
+          if (r.error) return { error: r.error };
+        }
+        const mascot = ctx.mascot();
+        mascot?.hide(); // approving focused the mascot: give focus back before acting
+        await wait(400);
+        const msg = step.do === "click" ? { click: [step.x, step.y] } : step.do === "type" ? { type: step.text } : { key: step.name };
+        const r = await remote.send(msg);
+        mascot?.showInactive();
+        if (r.error) {
+          skipped.push(`${card}: ${r.error}`);
+          break;
+        }
+        if (step.do === "click") clicked = true;
+      }
+      done.push(card);
+    }
+  } finally {
+    remote?.close();
+  }
+  return { say: plan.say ?? "", done, skipped };
+}

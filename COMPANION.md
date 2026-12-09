@@ -62,6 +62,40 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
   personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
 - Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
 
+## Do it: fill forms and act on the screen (each step needs your Approve)
+
+Type what you want in the input, then click **🖱 Do it** instead of pressing Enter.
+
+- **A form on a web page**: put the address in the request ("fill the sign-up form at https://… with my details").
+  The page opens in **Clawd's browser**, a window of its own (dummy's embedded browser: separate logins, no
+  file or camera access). Sign in there yourself if the site needs it. Later requests act on the page that is open.
+  The model gets the page's field names (redacted) and replies with `{{key}}` placeholders; `brain.py` fills the
+  values on this computer. Dropdowns are matched by option text, dates and checkboxes are set in code.
+  Only pages in Clawd's browser: your own Firefox or Chrome cannot be filled this way (use the screen instead).
+- **Anything else on the screen** (an app's form, a button): no address in the request and no page open in Clawd's
+  browser. A screenshot of the whole screen goes to the model, which plans clicks, typing and keys. The first step of
+  each plan opens GNOME's remote-control dialog: turn on **Allow remote interaction** and click **Share**. GNOME
+  shows the sharing icon in the top bar until the plan ends. Needs the Gemini API or Claude Code brain (agy is text only).
+- **Every step is its own card**: "Clawd wants to: Fill “Email” with “…”", **Approve** or **Deny (stop)**.
+  The card shows the real value (it stays on this computer). Deny, or 2 minutes without an answer, stops the plan.
+  Clicks on buttons such as Submit, Send or Pay are flagged "⚠ This may submit or send".
+- Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes.
+  Missing details are skipped and listed ("fill it in your details file").
+- On the screen, typing is allowed only after one of Clawd's own clicks in the same plan, and the mascot hides
+  before each step so the keys go to the app you clicked, not to Clawd.
+- Afterwards the bubble lists what was done and skipped. Nothing about the result is sent back to the model.
+
+How the screen is controlled: the xdg **RemoteDesktop portal** (`electron/scripts/remote.py`), which GNOME
+provides on Wayland. No root, no daemon, nothing installed, and GNOME asks each time (no saved permission).
+Rejected: `xdotool` (does not reach Wayland windows) and `ydotool` (needs `/dev/uinput` opened to your user or a
+root daemon, which lets any program type anywhere).
+
+Tests:
+```bash
+cd electron && npm run test:act          # form filling on a local test page, guards, plan checks (no real details)
+npm run test:remote-live                 # live: full-screen test window, needs you to allow GNOME's dialog
+```
+
 ## Idle life and reminders
 
 - When nobody is using it, every 20-40 s Clawd either strolls along the bottom of the screen (the window slides at
@@ -109,6 +143,8 @@ Measured idle on one laptop:
 - `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
 - City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
-- Text input only. No speech, screenshots or browser actions yet.
+- Screenshots (📷 and screen “Do it”) and voice recordings go to the model as they are; they cannot be redacted.
+- Screen “Do it” assumes one monitor: click points are measured on a screenshot of the whole screen.
+- Clawd cannot check where a screen click landed before it types; the card says what it aims at, you approve it.
 - Claude Code reactions cannot tell when Claude is waiting for your input; the logs do not show it reliably.
 - Codex is not offered as a brain yet: it would need its login copied into the sandbox.

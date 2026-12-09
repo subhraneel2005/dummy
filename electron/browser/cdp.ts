@@ -405,6 +405,22 @@ export class CdpSession {
     return box
   }
 
+  /** Runs `functionDeclaration` with `this` = the node and returns its JSON-able result. */
+  async callOn<T>(backendNodeId: number, functionDeclaration: string, args: unknown[] = []): Promise<T> {
+    const { object } = await this.#send<{ object: { objectId: string } }>(DOM_DOMAIN, "resolveNode", { backendNodeId })
+    try {
+      const { result } = await this.#send<{ result: { value: T } }>(RUNTIME_DOMAIN, "callFunctionOn", {
+        objectId: object.objectId,
+        functionDeclaration,
+        arguments: args.map((value) => ({ value })),
+        returnByValue: true,
+      })
+      return result.value
+    } finally {
+      await this.#send(RUNTIME_DOMAIN, "releaseObject", { objectId: object.objectId })
+    }
+  }
+
   /** Clicks the centre of a box using real mouse events, as a person would. */
   async clickAt(box: Box): Promise<void> {
     const x = Math.round(box.x + box.width / 2)
