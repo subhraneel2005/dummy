@@ -25,6 +25,7 @@ let win: BrowserWindow | null = null;
 let setupWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let on = true;
+let quitting = false;
 let busy = false;
 let asleep = false; // the mascot's own sleep state, reported by the page
 let stopWatch: (() => void) | null = null;
@@ -86,7 +87,9 @@ function openSetup() {
   setupWin.loadFile(join(assets, "setup.html"));
   setupWin.on("closed", () => {
     setupWin = null;
-    if (!win && on) startCompanion(); // first run: the mascot appears once setup is closed (not when disconnected)
+    // first run: the mascot appears once setup is closed (not when disconnected, and not while quitting:
+    // Quit closes this window too, and restarting here used to cancel the quit)
+    if (!win && on && !quitting) startCompanion();
   });
 }
 
@@ -378,6 +381,7 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
+  app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
     stopWatch?.();
     stopBrain();
