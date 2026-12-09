@@ -7,6 +7,18 @@ const filesBox = document.getElementById("files");
 const SLEEP_AFTER = 3 * 60 * 1000;
 
 Mascot.mount(art);
+
+// Battery: GSAP's ticker runs requestAnimationFrame forever once woken. Put it to sleep whenever nothing is
+// running or waiting (a delayed tween counts as waiting); creating a tween wakes it again.
+if (window.gsap) {
+  gsap.ticker.add(() => {
+    if (!gsap.globalTimeline.getChildren(true, true, true).some((t) => !t.paused() && t.progress() < 1)) gsap.ticker.sleep();
+  });
+}
+
+// the main process polls the cursor only while the mascot is awake
+new MutationObserver(() => window.companion.setAsleep(art.dataset.state === "sleep"))
+  .observe(art, { attributes: true, attributeFilter: ["data-state"] });
 let busy = false;
 let lastUse = Date.now();
 let typing = 0;
@@ -100,6 +112,24 @@ window.companion.onLook((dx, dy) => art.dataset.state !== "sleep" && Mascot.look
 document.addEventListener("keydown", (e) => {
   touch();
   if (e.key === "Escape" && !form.hidden) toggle();
+});
+
+// Claude Code activity (only when "React to Claude Code" is on): reading -> looks around, editing -> busy
+// hands, working -> thinking, turn finished -> a hop. Ignored while the companion is answering or listening.
+let claudeTimer = 0;
+window.companion.onClaude((mood) => {
+  if (busy || !form.hidden || art.dataset.state === "sleep") return;
+  clearTimeout(claudeTimer);
+  if (mood === "read") {
+    Mascot.set(art, "idle");
+    Mascot.play(art, "look-around", 1600);
+  } else if (mood === "type") Mascot.set(art, "talk");
+  else if (mood === "think") Mascot.set(art, "think");
+  else {
+    rest();
+    Mascot.play(art, "hop");
+  }
+  claudeTimer = setTimeout(() => !busy && form.hidden && rest(), 6000); // quiet for 6 s: back to idle
 });
 
 // idle life: a fidget every 25-45 s, sleep after 3 min without use

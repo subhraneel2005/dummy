@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Companion setup</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<main>
+  <h1>Companion setup</h1>
+  <p id="intro" class="muted">Choose what answers your questions and what it may use. You can change this any time from the tray icon (Setup…).</p>
+
+  <fieldset>
+    <legend>Brain</legend>
+    <label class="choice"><input type="radio" name="backend" value="agy">
+      <span><b>Antigravity CLI (agy)</b> <em id="st-agy"></em><br>
+      <small>Uses your Google sign-in in agy. About 3–7 s per answer. Runs in a sandbox that sees none of your files.</small></span></label>
+    <label class="choice"><input type="radio" name="backend" value="claude">
+      <span><b>Claude Code</b> <em id="st-claude"></em><br>
+      <small>Uses your Claude subscription. In a terminal run <code>claude setup-token</code>, then paste the token below. Runs sandboxed with no tools, no hooks and no plugins.</small></span></label>
+    <label class="choice"><input type="radio" name="backend" value="gemini-api">
+      <span><b>Gemini API key</b> <em id="st-gemini-api"></em><br>
+      <small>Fastest (about 1 s): one direct request, like dummy's own chat. Create a key at
+      <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Check Google's terms for how free-tier requests may be used.</small></span></label>
+  </fieldset>
+
+  <fieldset id="key-box">
+    <legend id="key-label">Key</legend>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste here">
+    <small id="key-state" class="muted"></small>
+    <label class="row"><span>Model (optional)</span><input id="model" placeholder="default"></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Your notes</legend>
+    <label class="row"><input id="useNotes" type="checkbox"> <span><b>Use my notes to answer (personal mode)</b><br>
+      <small>On: the model gets a copy of the matching notes with your personal details replaced by placeholders, filled back in on this computer. <code>Confidential/</code> is never used. Off: general answers only, nothing from your vault is sent.</small></span></label>
+    <label class="row"><span>Vault folder</span><input id="vault"><button id="browse" type="button">Browse…</button></label>
+    <small id="vault-state" class="muted"></small>
+  </fieldset>
+
+  <fieldset>
+    <legend>Claude Code</legend>
+    <label class="row"><input id="reactClaude" type="checkbox"> <span><b>React to my Claude Code sessions</b><br>
+      <small>The mascot reads, types or thinks along while Claude Code works. It reads only the tool name from Claude Code's own log files on this computer; nothing is sent anywhere.</small></span></label>
+  </fieldset>
+
+  <div class="actions">
+    <button id="test" type="button">Test</button>
+    <button id="save" type="button" class="primary">Save</button>
+  </div>
+  <p id="result" role="status" aria-live="polite"></p>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

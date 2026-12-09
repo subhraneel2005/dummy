@@ -1,22 +1,45 @@
-// Floating mascot + tray. Talks only to pii/brain.py, which does the redaction and the sandboxing.
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+// Floating mascot + tray + setup. Talks only to pii/brain.py, which does the redaction and the sandboxing.
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, sep } from "node:path";
+import { watchClaude } from "./claude-watch.js";
+import {
+  hasSecret, isFirstRun, loadSettings, readSecret, saveSecret, saveSettings, type Backend, type Settings,
+} from "./companion-settings.js";
 
 const assets = join(import.meta.dirname, "..", "mascot");
 const brain = join(import.meta.dirname, "..", "..", "pii", "brain.py");
-let win: BrowserWindow | null = null;
-let tray: Tray | null = null;
-let busy = false;
-const vault = realpathSync(process.env.COMPANION_VAULT || join(homedir(), "Obsidian", "Main"));
-// files from the last answer; the page only ever sends an index into this list, never a path
-let files: { path: string; icon: NativeImage }[] = [];
 const CLOSED = { width: 130, height: 120 };
 const OPEN = { width: 360, height: 460 };
+const BACKEND_NAMES: Record<Backend, string> = { agy: "agy", claude: "Claude Code", "gemini-api": "Gemini API" };
 
 app.setName("desktop-companion");
+// Measured idle: GPU process 84-105 wakeups/s and ~4% CPU; software compositing has none for this tiny
+// window (total wakeups 154/s -> 42/s, CPU 9.5% -> 4.4%). Also the setting Electron documents for
+// transparent windows on Linux.
+app.commandLine.appendSwitch("disable-gpu");
+
+let settings: Settings = loadSettings();
+let win: BrowserWindow | null = null;
+let setupWin: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let on = true;
+let busy = false;
+let asleep = false; // the mascot's own sleep state, reported by the page
+let stopWatch: (() => void) | null = null;
+// files from the last answer; the page only ever sends an index into this list, never a path
+let files: { path: string; icon: NativeImage }[] = [];
+
+function vaultReal() {
+  try {
+    return realpathSync(settings.vault);
+  } catch {
+    return settings.vault;
+  }
+}
+
+// ---------- windows ----------
 
 function createWindow() {
   const { workArea } = screen.getPrimaryDisplay();
@@ -31,13 +54,36 @@ function createWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     show: false,
-    webPreferences: { preload: join(assets, "preload.cjs"), contextIsolation: true, sandbox: true },
+    webPreferences: { preload: join(assets, "preload.cjs"), contextIsolation: true, sandbox: true, spellcheck: false },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.loadFile(join(assets, "index.html"));
-  win.once("ready-to-show", () => win?.showInactive());
+  win.once("ready-to-show", () => on && win?.showInactive());
+  win.on("show", updatePolling);
+  win.on("hide", updatePolling);
   win.on("closed", () => (win = null));
+}
+
+function openSetup() {
+  if (setupWin) return setupWin.focus();
+  setupWin = new BrowserWindow({
+    width: 560,
+    height: 720,
+    title: "Companion setup",
+    autoHideMenuBar: true,
+    webPreferences: { preload: join(assets, "setup-preload.cjs"), contextIsolation: true, sandbox: true, spellcheck: false },
+  });
+  setupWin.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith("https://")) shell.openExternal(url); // help links open in the browser
+    return { action: "deny" };
+  });
+  setupWin.webContents.on("will-navigate", (event) => event.preventDefault());
+  setupWin.loadFile(join(assets, "setup.html"));
+  setupWin.on("closed", () => {
+    setupWin = null;
+    if (!win) startCompanion(); // first run: the mascot appears once setup is closed
+  });
 }
 
 // A transparent window still swallows clicks, so keep it no bigger than what is drawn.
@@ -46,57 +92,55 @@ function resize(open: boolean) {
   const now = win.getBounds();
   const size = open ? OPEN : CLOSED;
   win.setBounds({ ...size, x: now.x + now.width - size.width, y: now.y + now.height - size.height });
+  if (open) send({ warm: true }); // start the model while the question is being typed
 }
 
-// eyes follow the cursor: 10 polls a second, sent only when the direction changes
+// ---------- eyes follow the cursor: polled only while the mascot is visible and awake ----------
+
 let lastLook = "";
+let poll: NodeJS.Timeout | null = null;
 function followCursor() {
-  if (!win?.isVisible()) return;
+  if (!win) return;
   const cursor = screen.getCursorScreenPoint();
   const b = win.getBounds();
-  const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+  // rounded to steps of 0.2 (half a pixel of eye travel), so small mouse moves send nothing
+  const clamp = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 5) / 5;
   const dx = clamp((cursor.x - (b.x + b.width - 56)) / 400); // mascot centre: 56 px in from the corner
   const dy = clamp((cursor.y - (b.y + b.height - 56)) / 400);
   const look = `${dx.toFixed(2)},${dy.toFixed(2)}`;
   if (look !== lastLook) win.webContents.send("look", dx, dy);
   lastLook = look;
 }
-
-function openInput() {
-  if (!win) return;
-  win.show();
-  win.focus();
-  win.webContents.send("toggle-input");
-}
-
-function setOn(on: boolean) {
-  tray?.setImage(nativeImage.createFromPath(join(assets, on ? "tray-on.png" : "tray-off.png")));
-  if (on) {
-    if (!brainProc) startBrain();
-    win?.showInactive();
-  } else {
-    win?.hide();
-    stopBrain(); // "off" means off: agy and the keyring proxy end too
+function updatePolling() {
+  const want = Boolean(win?.isVisible()) && !asleep;
+  if (want && !poll) poll = setInterval(followCursor, 125);
+  if (!want && poll) {
+    clearInterval(poll);
+    poll = null;
   }
-  buildMenu(on);
 }
 
-function buildMenu(on: boolean) {
-  tray?.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: "Companion on", type: "checkbox", checked: on, click: () => setOn(!on) },
-      { label: "Ask…", enabled: on, click: openInput },
-      { type: "separator" },
-      { label: "Quit", click: () => app.quit() },
-    ]),
-  );
-}
+// ---------- brain process ----------
+// One brain process while the companion is on. It starts the model only when needed (input opened or a
+// question) and stops it after 10 idle minutes. Messages are JSON lines on stdin, never argv.
 
-// One brain process for the app's whole life: it keeps the model warm, so answers take ~3 s instead of ~18 s.
-// Questions go over stdin (never the process list), one JSON line each; the busy guard keeps them one at a time.
 let brainProc: ChildProcessWithoutNullStreams | null = null;
 let pending: ((reply: unknown) => void) | null = null;
 let buffered = "";
+
+function brainConfig() {
+  return {
+    backend: settings.backend,
+    model: settings.model,
+    vault: settings.vault,
+    use_notes: settings.useNotes,
+    key: settings.backend === "agy" ? "" : readSecret(settings.backend),
+  };
+}
+
+function send(msg: object) {
+  brainProc?.stdin.write(JSON.stringify(msg) + "\n");
+}
 
 function startBrain() {
   const child = spawn("python3", ["-B", brain, "serve"]);
@@ -124,37 +168,114 @@ function startBrain() {
     buffered = "";
     pending?.({ error: "The brain stopped. Run: python3 pii/brain.py check" });
     pending = null;
+    buildMenu();
   });
   child.on("error", () => {}); // "exit" above reports it
+  send({ config: brainConfig() });
+  buildMenu();
 }
 
 function stopBrain() {
   const child = brainProc;
   if (!child) return;
-  brainProc = null; // the exit handler below then ignores this child
+  brainProc = null; // the exit handler then ignores this child
   pending?.({ error: "Companion turned off." });
   pending = null;
   buffered = "";
-  child.stdin.end(); // EOF: brain.py closes agy and the proxy itself
+  child.stdin.end(); // EOF: brain.py closes the model and the keyring proxy itself
   setTimeout(() => child.exitCode === null && child.kill("SIGTERM"), 5000);
+  buildMenu();
 }
 
 function ask(question: string): Promise<unknown> {
-  if (!brainProc) startBrain(); // it died: the next question restarts it (cold, ~18 s)
+  if (!brainProc) startBrain();
   return new Promise((resolve) => {
     pending = resolve;
-    brainProc!.stdin.write(JSON.stringify({ question }) + "\n");
+    send({ question });
   });
 }
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
-  app.on("second-instance", (_event, argv) => {
-    if (argv.includes("--toggle-talk")) openInput();
-    else win?.showInactive();
-  });
+function applySettings(next: Settings) {
+  settings = next;
+  saveSettings(settings);
+  send({ config: brainConfig() });
+  stopWatch?.();
+  stopWatch = settings.reactClaude && on ? watchClaude((mood) => win?.webContents.send("claude-activity", mood)) : null;
+  buildMenu();
+}
+
+// ---------- tray ----------
+
+function setOn(next: boolean) {
+  on = next;
+  tray?.setImage(nativeImage.createFromPath(join(assets, on ? "tray-on.png" : "tray-off.png")));
+  if (on) {
+    if (!brainProc) startBrain();
+    win?.showInactive();
+  } else {
+    win?.hide();
+    stopBrain(); // "off" means off: the model and the keyring proxy end too
+  }
+  applySettings(settings); // starts or stops the Claude Code watcher
+}
+
+function buildMenu() {
+  if (!tray) return;
+  const state = !on ? "off" : !brainProc ? "stopped" : busy ? "answering…" : "ready";
+  tray.setToolTip(`Companion: ${BACKEND_NAMES[settings.backend]}, ${state}`);
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: `${BACKEND_NAMES[settings.backend]}: ${state}`, enabled: false },
+      { label: "Companion on", type: "checkbox", checked: on, click: () => setOn(!on) },
+      { label: "Ask…", enabled: on, click: openInput },
+      { type: "separator" },
+      { label: "Use my notes (personal answers)", type: "checkbox", checked: settings.useNotes,
+        click: () => applySettings({ ...settings, useNotes: !settings.useNotes }) },
+      { label: "React to Claude Code", type: "checkbox", checked: settings.reactClaude,
+        click: () => applySettings({ ...settings, reactClaude: !settings.reactClaude }) },
+      { label: "Free memory now (stop the model)", enabled: on && Boolean(brainProc), click: () => send({ sleep: true }) },
+      { label: "Restart brain", enabled: on, click: () => { stopBrain(); startBrain(); } },
+      { label: "Setup…", click: openSetup },
+      { type: "separator" },
+      { label: "Quit", click: () => app.quit() },
+    ]),
+  );
+}
+
+function openInput() {
+  if (!win) return;
+  win.show();
+  win.focus();
+  win.webContents.send("toggle-input");
+}
+
+function startCompanion() {
+  createWindow();
+  if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
+  if (!tray) tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
+  setOn(true);
+}
+
+// ---------- setup page API ----------
+
+function brainStatus(): Promise<unknown> {
+  return new Promise((resolve) =>
+    execFile("python3", ["-B", brain, "status"], { timeout: 20000, env: { ...process.env, COMPANION_VAULT: settings.vault } },
+      (err, out) => {
+        try {
+          resolve(JSON.parse(out));
+        } catch {
+          resolve({ error: err?.message ?? "status failed" });
+        }
+      }));
+}
+
+function registerIpc() {
   ipcMain.on("companion:open", (_event, open: unknown) => resize(open === true));
+  ipcMain.on("companion:asleep", (_event, value: unknown) => {
+    asleep = value === true;
+    updatePolling();
+  });
   ipcMain.on("companion:drag", (event, i: unknown) => {
     const f = typeof i === "number" ? files[i] : undefined;
     if (f) event.sender.startDrag({ file: f.path, icon: f.icon });
@@ -167,9 +288,11 @@ if (!app.requestSingleInstanceLock()) {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still thinking about the last one." };
     busy = true;
+    buildMenu();
     try {
       const reply = (await ask(question)) as { files?: { name: string; path: string }[] };
       files = [];
+      const vault = vaultReal();
       for (const f of reply.files ?? []) {
         // brain.py checked these; check again here, since this side hands them to the desktop
         try {
@@ -181,17 +304,85 @@ if (!app.requestSingleInstanceLock()) {
       return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
     } finally {
       busy = false;
+      buildMenu();
     }
   });
-  app.on("will-quit", stopBrain);
+
+  // setup page: only these calls, and only from the setup window
+  const fromSetup = (event: Electron.IpcMainInvokeEvent) => setupWin && event.sender === setupWin.webContents;
+  ipcMain.handle("setup:get", async (event) => {
+    if (!fromSetup(event)) return null;
+    return {
+      settings,
+      saved: { claude: hasSecret("claude"), "gemini-api": hasSecret("gemini-api") }, // never the values
+      status: await brainStatus(),
+      firstRun: isFirstRun(),
+    };
+  });
+  ipcMain.handle("setup:browse", async (event) => {
+    if (!fromSetup(event)) return null;
+    const r = await dialog.showOpenDialog(setupWin!, { properties: ["openDirectory"], defaultPath: settings.vault });
+    return r.canceled ? null : r.filePaths[0];
+  });
+  ipcMain.handle("setup:save", (event, raw: unknown, secret: unknown) => {
+    if (!fromSetup(event) || typeof raw !== "object" || !raw) return { error: "Bad request." };
+    const r = raw as Partial<Settings>;
+    const backend: Backend = r.backend === "claude" || r.backend === "gemini-api" ? r.backend : "agy";
+    if (typeof secret === "string" && secret.trim()) {
+      if (secret.length > 4096) return { error: "That key is too long." };
+      const err = saveSecret(backend, secret);
+      if (err) return { error: err };
+    }
+    if (backend !== "agy" && !hasSecret(backend)) {
+      return { error: backend === "claude" ? "Paste the token from `claude setup-token` first." : "Paste your Gemini API key first." };
+    }
+    applySettings({
+      backend,
+      model: typeof r.model === "string" ? r.model.trim().slice(0, 100) : "",
+      vault: typeof r.vault === "string" && r.vault.trim() ? r.vault.trim() : settings.vault,
+      useNotes: r.useNotes !== false,
+      reactClaude: r.reactClaude === true,
+    });
+    return { ok: true };
+  });
+  ipcMain.handle("setup:test", async (event) => {
+    if (!fromSetup(event)) return null;
+    if (busy) return { error: "Busy with a question; try again in a moment." };
+    const t = Date.now();
+    busy = true;
+    try {
+      const reply = (await ask("Reply with exactly: ready")) as { answer?: string; error?: string };
+      return { ...reply, seconds: (Date.now() - t) / 1000 };
+    } finally {
+      busy = false;
+      buildMenu();
+    }
+  });
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    if (argv.includes("--toggle-talk")) openInput();
+    else if (argv.includes("--setup")) openSetup();
+    else win?.showInactive();
+  });
+  app.on("window-all-closed", () => {}); // the tray keeps the app alive
+  app.on("will-quit", () => {
+    stopWatch?.();
+    stopBrain();
+  });
+  registerIpc();
   app.whenReady().then(() => {
-    startBrain();
-    createWindow();
-    setInterval(followCursor, 100);
-    // the shortcut may be what starts the app
-    if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
-    tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
-    tray.setToolTip("Desktop companion");
-    buildMenu(true);
+    if (isFirstRun() || process.argv.includes("--setup")) {
+      if (!tray) {
+        tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
+        buildMenu();
+      }
+      openSetup(); // the mascot starts when setup closes
+    } else {
+      startCompanion();
+    }
   });
 }

@@ -27,18 +27,57 @@ Sprout, an original character (`electron/mascot/art.js`, `art.css`). Open `elect
 
 ## Set up
 
-Needs Linux, `bwrap`, `xdg-dbus-proxy`, Python 3, Node 22, and a signed-in `agy`.
+Needs Linux, `bwrap`, `xdg-dbus-proxy`, Python 3, Node 22, and one of: a signed-in `agy`, Claude Code, or a Gemini API key.
 
 Put your details in `~/Obsidian/Main/Confidential/Severity1/details.json` (flat JSON, for example
 `{"name.full": "…", "email.primary": "…", "phone.primary": "…", "dob": "YYYY-MM-DD"}`).
-`COMPANION_VAULT` and `PII_STORE` override the paths.
 
 ```bash
 python3 pii/brain.py check        # private paths hidden, copy is clean
 cd electron && npm install && npm run companion
 ```
 
+The first start opens **Setup**:
+- **Brain.** Choose one:
+  - `agy`: your Google sign-in, about 3-7 s per answer.
+  - Claude Code: run `claude setup-token` and paste the token.
+  - A Gemini API key: one direct request, about 1 s.
+
+  Tokens and keys are encrypted with the system keyring (Electron `safeStorage`). They are never shown again and reach `brain.py` only over stdin.
+- **Vault folder.** **Use my notes** turns personal answers on or off.
+- **React to my Claude Code sessions.** Optional. It reads only tool names from Claude Code's local logs.
+
 Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk` to open the input.
+`companion.sh --setup` opens Setup again.
+
+## Tray menu
+
+- A status line: the backend, and whether it is ready, answering or off.
+- **Companion on**: off hides the mascot and stops the brain, the model and the keyring proxy.
+- **Ask…** and **Use my notes**.
+- **React to Claude Code**.
+- **Free memory now**: stops the model process.
+- **Restart brain**, **Setup…** and **Quit**.
+
+## Resource use
+
+The model is not started at launch. It starts when you open the input, while you type, and stops after 10 idle minutes; `agy` alone holds about 250 MB.
+
+Other measures:
+- GPU off (software compositing).
+- The GSAP ticker sleeps when nothing moves.
+- The cursor is polled only while the mascot is visible and awake.
+- Claude Code is watched with inotify, not polling.
+
+Measured idle on one laptop:
+
+| | Before | After | Switched off |
+|---|---|---|---|
+| CPU | ~9.5% | ~5.5% | ~0.1% |
+| Wakeups/s | ~150 | ~57 | 0 |
+| Memory | ~886 MB RSS, agy warm (RSS counts shared pages twice) | ~270 MB PSS, model stopped | |
+
+`~/.cache/claude-companion/timings.log` records seconds per answer (no text) for diagnosing slow answers.
 
 ## Limits
 
@@ -47,4 +86,6 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
 - `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
 - City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
-- Text input only. No speech, screenshots, browser actions or hand-off to Claude Code yet.
+- Text input only. No speech, screenshots or browser actions yet.
+- Claude Code reactions cannot tell when Claude is waiting for your input; the logs do not show it reliably.
+- Codex is not offered as a brain yet: it would need its login copied into the sandbox.
