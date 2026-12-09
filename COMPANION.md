@@ -53,6 +53,17 @@ The first start opens **Setup**:
 Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk` to open the input.
 `companion.sh --setup` opens Setup again.
 
+## The panel
+
+Click the mascot to open it; Esc or ✕ closes it. The window is always exactly as big as what is drawn, so the empty
+corners never block clicks on the desktop. It grows away from the nearest screen edges (drag the mascot by the dots,
+or the panel by its header) and remembers where you left it.
+
+- Answers are shown as Markdown (headings, lists, code, links; https links open in your browser), built as page
+  elements, never as HTML. Earlier questions and answers stay above while the panel is open; closing it or **+**
+  clears them from the screen.
+- Enter sends, Shift+Enter adds a line.
+
 ## In the input card
 
 - **🎤 Speak**: click, talk, click Stop (at most a minute). The recording goes to Gemini to be written down
@@ -113,6 +124,7 @@ npm run test:remote-live                 # live: full-screen test window, needs 
 - **Sleep** / **Wake up**: Sleep closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also wakes it.
 - **Ask…** and **Use my notes**.
 - **React to Claude Code**, **Walk around and play**, **Drink-water reminder (hourly)**.
+- **Start at login**: writes or removes `~/.config/autostart/desktop-companion.desktop`.
 - **Free memory now**: stops the model process.
 - **Restart brain**, **Setup…** and **Quit**.
 
