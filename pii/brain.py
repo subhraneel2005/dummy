@@ -322,7 +322,8 @@ class GeminiAPI:
     def __init__(self, key, model):
         if not key:
             raise RuntimeError("No Gemini API key saved: open Setup from the tray")
-        self.key, self.model = key, model or "gemini-2.5-flash-lite"
+        # Google's alias for its current Flash-Lite, so a retired model version can't break it again
+        self.key, self.model = key, model or "gemini-flash-lite-latest"
 
     def turn(self, prompt):
         import urllib.error, urllib.request
