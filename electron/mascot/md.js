@@ -38,6 +38,8 @@ var Md = (function () {
     let i = 0;
     const isList = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
     const isBlockStart = (l) => /^(#{1,6}\s|```|>\s?|\s*([-*_])(\s*\2){2,}\s*$)/.test(l) || isList(l);
+    const isRule = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l ?? "");
+    const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
@@ -54,6 +56,16 @@ var Md = (function () {
       } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
         root.appendChild(h("hr"));
         i++;
+      } else if (line.includes("|") && isRule(lines[i + 1])) {
+        const wrap = root.appendChild(h("div", "table")); // scrolls sideways when wide
+        const table = wrap.appendChild(h("table"));
+        const head = table.appendChild(h("thead")).appendChild(h("tr"));
+        cells(line).forEach((c) => inline(head.appendChild(h("th")), c));
+        const body = table.appendChild(h("tbody"));
+        for (i += 2; i < lines.length && lines[i].includes("|") && lines[i].trim(); i++) {
+          const tr = body.appendChild(h("tr"));
+          cells(lines[i]).forEach((c) => inline(tr.appendChild(h("td")), c));
+        }
       } else if (/^>\s?/.test(line)) {
         const q = [];
         for (; i < lines.length && /^>\s?/.test(lines[i]); i++) q.push(lines[i].replace(/^>\s?/, ""));
@@ -62,16 +74,18 @@ var Md = (function () {
         const ordered = /^\s*\d+[.)]/.test(line);
         const list = root.appendChild(h(ordered ? "ol" : "ul"));
         let item = null;
+        const same = (l) => isList(l) && /^\s*\d+[.)]/.test(l) === ordered; // a different kind starts a new list
         for (; i < lines.length; i++) {
           const l = lines[i];
-          if ((m = l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))) item = inline(list.appendChild(h("li")), m[1]);
+          if (same(l) && (m = l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))) item = inline(list.appendChild(h("li")), m[1]);
           else if (l.trim() && /^\s{2,}/.test(l) && item) inline(item, " " + l.trim()); // wrapped item text
-          else if (!l.trim() && i + 1 < lines.length && isList(lines[i + 1])) continue; // loose list
+          else if (!l.trim() && i + 1 < lines.length && same(lines[i + 1])) continue; // loose list
           else break;
         }
       } else {
         const para = [];
-        for (; i < lines.length && lines[i].trim() && !(para.length && isBlockStart(lines[i])); i++) para.push(lines[i]);
+        const startsBlock = (k) => isBlockStart(lines[k]) || (lines[k].includes("|") && isRule(lines[k + 1]));
+        for (; i < lines.length && lines[i].trim() && !(para.length && startsBlock(i)); i++) para.push(lines[i]);
         const p = root.appendChild(h("p"));
         para.forEach((l, k) => {
           if (k) p.append(h("br"));

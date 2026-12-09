@@ -78,22 +78,24 @@ window.companion.onAnchor((h, v) => {
 });
 
 // the panel shows while the input or a card is open; with only a card it is compact (no header or chat)
-let leaveTimer = 0;
 function syncPanel() {
-  const want = !form.hidden || !remindBox.hidden || !$("act").hidden;
   panel.classList.toggle("compact", form.hidden);
-  if (want) {
-    clearTimeout(leaveTimer);
-    panel.classList.remove("leaving");
-    panel.hidden = false;
-  } else if (!panel.hidden && !panel.classList.contains("leaving")) {
-    panel.classList.add("leaving"); // fade out first, then the window shrinks
-    leaveTimer = setTimeout(() => {
-      panel.hidden = true;
-      panel.classList.remove("leaving");
-    }, REDUCED ? 0 : 130);
-  }
+  panel.hidden = form.hidden && remindBox.hidden && $("act").hidden;
   fitWindow();
+}
+// closing: the whole panel fades out first, then its content goes and the window shrinks
+let leaveTimer = 0;
+function fadeOut(then) {
+  if (REDUCED || panel.hidden) return then();
+  panel.classList.add("leaving");
+  leaveTimer = setTimeout(() => {
+    panel.classList.remove("leaving");
+    then();
+  }, 130);
+}
+function cancelFade() {
+  clearTimeout(leaveTimer);
+  panel.classList.remove("leaving");
 }
 for (const el of [form, remindBox, $("act")]) new MutationObserver(syncPanel).observe(el, { attributes: true, attributeFilter: ["hidden"] });
 
@@ -150,12 +152,19 @@ function setOpen(open) {
 
 function toggle() {
   touch();
-  const opening = form.hidden;
-  setOpen(opening);
-  if (opening) {
+  if (form.hidden || panel.classList.contains("leaving")) {
+    cancelFade();
+    setOpen(true);
     input.focus();
     scrollDown();
-  } else clearChat(); // closing also clears filled-in details from the screen
+  } else {
+    const onlyForm = remindBox.hidden && $("act").hidden;
+    const close = () => {
+      setOpen(false);
+      clearChat(); // closing also clears filled-in details from the screen
+    };
+    onlyForm ? fadeOut(close) : close();
+  }
 }
 
 // a short line in the bubble: kind is "status" (muted) or "error"
@@ -292,8 +301,9 @@ window.companion.onRemind((kind) => {
   if (!busy) Mascot.play(art, "wave", 1200);
 });
 function closeRemind(later) {
-  remindBox.hidden = true;
   window.companion.reminded(later);
+  const close = () => (remindBox.hidden = true);
+  form.hidden && $("act").hidden ? fadeOut(close) : close();
 }
 $("remind-done").addEventListener("click", () => {
   closeRemind(false);

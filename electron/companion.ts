@@ -140,25 +140,36 @@ function sendAnchor() {
 function fit(width: number, height: number, open: boolean, form: boolean) {
   if (!win) return;
   if (open) stopWalk();
-  if (!panelOpen && open) sendAnchor(); // the side is chosen when the panel opens, never while it is open
+  if (!panelOpen && open) {
+    sendAnchor(); // the side is chosen when the panel opens, never while it is open
+    closedBounds = win.getBounds();
+  }
+  // closing: back exactly where the mascot was, even if the open panel had to be pushed in from a screen edge
+  const b = !open && panelOpen && closedBounds ? closedBounds : win.getBounds();
+  if (!open) closedBounds = null;
   const wasForm = formOpen;
   panelOpen = open;
   formOpen = form;
   if (form && !wasForm) send({ warm: true }); // start the model while the question is being typed
-  const b = win.getBounds();
   const w = Math.ceil(width), h = Math.ceil(height);
-  if (w === b.width && h === b.height) return;
-  win.setBounds(clampToScreen({
+  const cur = win.getBounds();
+  const next = clampToScreen({
     width: w, height: h,
     x: anchor.h === "right" ? b.x + b.width - w : b.x,
     y: anchor.v === "bottom" ? b.y + b.height - h : b.y,
-  }));
+  });
+  if (next.x === cur.x && next.y === cur.y && next.width === cur.width && next.height === cur.height) return;
+  ownMoveUntil = Date.now() + 500;
+  win.setBounds(next);
 }
+let closedBounds: Electron.Rectangle | null = null; // the mascot-only window, kept while the panel is open
+let ownMoveUntil = 0; // moves before this come from setBounds, not from the user dragging
 let formOpen = false;
 
 // remember where the mascot was left; the side it faces follows it (only while closed: never flip an open panel)
 let moveTimer: NodeJS.Timeout | null = null;
 function onMoved() {
+  if (panelOpen && Date.now() > ownMoveUntil) closedBounds = null; // dragged while open: close where it now is
   if (moveTimer) clearTimeout(moveTimer);
   moveTimer = setTimeout(() => {
     if (!win || panelOpen || walkTimer) return;
