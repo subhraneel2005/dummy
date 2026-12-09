@@ -24,9 +24,11 @@ Sprout, an original character (`electron/mascot/art.js`, `art.css`). Open `elect
 - Endless motion only while thinking or talking: in a transparent window it cost ~35% CPU, idle is now ~4%.
 - Pet it: double-click, or stroke it (move the pointer back and forth over it). Pixel hearts float up and it does a
   happy double-jump; three pets within 3 s make it annoyed (after malzinger/clawd-pet, MIT).
-- While Claude Code works it sits at a laptop and types along; reading → it reads a book or looks around.
-- While you use the laptop it does something every 10-20 s (sweep, conduct, read, juggle, stretch, wave…), walks, and
-  at a screen edge sometimes climbs the wall. Asleep after 10 minutes without you; moving the mouse wakes it.
+- While Clawd itself works on your request it sits at its laptop and types. Claude Code: confetti when a turn
+  finishes, waving while it waits for you.
+- Drag Clawd itself to move it (a click still opens the panel).
+- While you use the laptop it plays (Normal: every 6-12 s): sports (dribble, jump rope, kick, push-ups, juggling)
+  and time pass (sweep, conduct, read, stretch); it walks, often to a screen edge, and climbs the wall there. Asleep after 10 minutes without you; moving the mouse wakes it.
 - `prefers-reduced-motion` turns all motion off.
 
 ## Set up
@@ -90,7 +92,10 @@ or the panel by its header) and remembers where you left it.
   personal details on screen are not hidden.** Works with the Gemini API and Claude Code brains; agy is text only.
 - Under an answer: **Copy**, and **Read aloud** (local `spd-say`; the text goes over stdin, nothing leaves the laptop).
 
-## Do it: fill forms and act on the screen (each step needs your Approve, or "Approve all")
+## Do it: fill forms and act on the screen (you see the whole plan first)
+
+The plan comes first, on one card: every step with the exact value it will type. **Approve all** runs it; steps that
+may submit, send or pay still ask once more. **Step by step** asks for each step; **Cancel** does nothing.
 
 Type what you want in the input, then click **🖱 Do it** instead of pressing Enter.
 
@@ -107,8 +112,6 @@ Type what you want in the input, then click **🖱 Do it** instead of pressing E
 - **Every step is its own card**: "Clawd wants to: Fill “Email” with “…”", **Approve** or **Deny (stop)**.
   The card shows the real value (it stays on this computer). Deny, or 2 minutes without an answer, stops the plan.
   Clicks on buttons such as Submit, Send or Pay are flagged "⚠ This may submit or send".
-- **Approve all (N)** on a card approves that step and the remaining safe ones. Clicks that may submit or send,
-  and any click on the screen, still get their own card.
 - Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes.
   Missing details are skipped and listed ("fill it in your details file").
 - On the screen, typing is allowed only after one of Clawd's own clicks in the same plan, and the mascot hides
@@ -139,13 +142,58 @@ npm run test:remote-live                 # live: full-screen test window, needs 
 
 ## Tray menu
 
-- A status line: the backend, and whether it is ready, answering or off.
-- **Sleep** / **Wake up**: Sleep closes the mascot window and stops the brain, the model and the keyring proxy; only the tray icon stays. Running `companion.sh` again also wakes it.
-- **Ask…** and **Use my notes**.
-- **React to Claude Code**, **Walk around and play**, **Drink-water reminder (hourly)**.
+The tray icon is a small black Clawd (hollow while asleep).
+
+- **Clawd · backend · state**: which brain answers and whether it is ready, working or asleep.
+- **Open Clawd**: opens the panel (same as clicking the mascot or Super+Shift+C).
+- **New chat**: starts a fresh conversation; the old one stays saved.
+- **Speak**: opens the panel and starts the microphone (click Stop or press Super+Shift+V again).
+- **Control screen mode**: GNOME asks once to allow remote control; while it is on, every request is acted out on
+  your screen with a fresh screenshot (see "Do it"). Off ends the session; so does "Stop sharing" in the top bar.
+- **Brain ›**
+  - **Use my notes when a question is about me**: off = Clawd never looks at your vault.
+  - **Free memory now**: stops the model process (it restarts on the next question).
+  - **Restart brain**: if answers hang.
+  - **Setup…**: backend (agy, Claude Code, Gemini API), keys, model and vault folder.
+- **Mascot ›**
+  - **Walk, play and climb walls**: off = it stays where you put it.
+  - **Calm / Normal / Lively**: how often it plays while you use the laptop (about every minute / 6-12 s / 3-6 s).
+    When you are away it slows down, and after 10 minutes it sleeps.
+  - **React to Claude Code**: confetti when a Claude Code turn finishes, waving while Claude waits for you (a
+    question or a permission prompt). Reads only tool names and turn ends from Claude Code's local logs.
+  - **Drink-water reminder (hourly)**.
+  - **Put back in the corner**: if it got lost on another screen.
+- **Data ›** open the saved chats or the logs; **Delete all saved chats…**; **Clear cache…** (the redacted note
+  copy, rebuilt on the next question, and the logs; sign-ins are kept). Both ask first.
 - **Start at login**: writes or removes `~/.config/autostart/desktop-companion.desktop`.
-- **Free memory now**: stops the model process.
-- **Restart brain**, **Setup…** and **Quit**.
+- **Keyboard shortcuts ›** lists them; **Install them in GNOME** adds them (also: `sh electron/scripts/install-shortcuts.sh`).
+- **Sleep / Wake up**: Sleep closes the mascot and stops the brain; only the icon stays.
+- **Quit**.
+
+## Keyboard shortcuts
+
+Wayland gives apps no global keys, so these are GNOME custom shortcuts that run `companion.sh` with a flag
+(Settings › Keyboard › Custom Shortcuts shows and changes them):
+
+| Keys | Does | Flag |
+|---|---|---|
+| Super+Shift+C | open / close Clawd | `--toggle-talk` |
+| Super+Shift+V | speak (again to stop) | `--speak` |
+| Super+Shift+S | screenshot for the next question | `--screen` |
+| Super+Shift+X | control screen mode on / off | `--control` |
+
+In the panel: Enter sends, Shift+Enter adds a line, Esc closes.
+
+## Data, cache and logs
+
+| What | Where | Kept |
+|---|---|---|
+| Saved chats (redacted: placeholders, not your details) | `~/.local/share/claude-companion/chats/` | 30 days since last use, then deleted |
+| Redacted copy of your notes | `~/.cache/claude-companion/vault/` | rebuilt when a note changes |
+| Logs (timings and counts, never text) | `~/.cache/claude-companion/logs/` | about 1 MB each, one old file kept |
+| agy / Claude Code sign-in homes | `~/.cache/claude-companion/agy-home`, `claude-home` | until you delete them (that signs you out) |
+| Settings, encrypted keys, Electron's own cache | `~/.config/desktop-companion/` | |
+
 
 ## Resource use
 

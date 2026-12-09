@@ -37,7 +37,8 @@ async function run() {
   // stand-in for the mascot page: the real preload, auto-answering cards
   const mascot = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
   await mascot.loadURL("data:text/html," + encodeURIComponent(`<script>
-    window.companion.onActCard((id, text) => id && setTimeout(() => window.companion.actDecide(id, !text.includes("Submit")), 20));
+    window.companion.onActCard((id, text, opts) => id && setTimeout(() =>
+      window.companion.actDecide(id, opts.overview ? true : !text.includes("Submit")), 20)); // overview: step by step
   </script>`));
 
   const { act, registerAct } = await import("../dist/companion-act.js");
@@ -75,14 +76,15 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   // "Approve all" on the first card: the other fills run without cards, the submit still asks (and is denied)
   const all = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
   await all.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = [];
-    window.companion.onActCard((id, text, more) => id && (window.cards.push(text), setTimeout(() =>
-      window.companion.actDecide(id, window.cards.length === 1 ? "all" : !text.includes("Submit")), 20)));
+    window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() =>
+      window.companion.actDecide(id, opts.overview ? "all" : !text.includes("Submit")), 20)));
   </script>`));
   registerAct(() => all);
   await browser.open(url);
   const r2 = await act(`fill my details at ${url}`, { request, mascot: () => all });
   const cards = await all.webContents.executeJavaScript("window.cards");
-  check("approve all: one card for the fills, the submit still asked", cards.length === 2 && cards[1].includes("Submit"), JSON.stringify(cards));
+  check("overview card lists every step with its value", cards[0].includes("1. Fill") && cards[0].includes("Test Person") && cards[0].includes("asks again"), cards[0]);
+  check("approve all: no card per fill, the submit still asked", cards.length === 2 && cards[1].includes("Submit"), JSON.stringify(cards));
   check("approve all: fills done, submit not run", r2.done.length === 3 && browser.pageInfo().title === "Test form", JSON.stringify(r2));
   server.close();
 }

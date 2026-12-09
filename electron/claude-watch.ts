@@ -7,7 +7,9 @@ import { closeSync, openSync, readSync, readdirSync, statSync, watch, type FSWat
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type Mood = "read" | "type" | "think" | "done";
+export type Mood = "read" | "type" | "think" | "done" | "ask";
+const ASKS = new Set(["AskUserQuestion", "ExitPlanMode"]);
+const QUIET_ASK_MS = 12_000; // a tool call with no result this long: most likely a permission prompt waiting for you
 const ROOT = join(homedir(), ".claude", "projects");
 const READ = new Set(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "LS"]);
 const TYPE = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -22,10 +24,12 @@ export function moodOf(lines: string[]): Mood | null {
     }
     if (r.type === "user") return "think"; // a tool result or a prompt: Claude is about to work
     if (r.type !== "assistant") continue; // bookkeeping records
-    const content = Array.isArray(r.message?.content) ? (r.message!.content as { type?: string; name?: string }[]) : [];
+    const content = Array.isArray(r.message?.content) ? (r.message!.content as { type?: string; name?: string; text?: string }[]) : [];
     const tool = content.findLast((b) => b.type === "tool_use")?.name;
-    if (tool) return READ.has(tool) ? "read" : TYPE.has(tool) ? "type" : "think";
-    return r.message?.stop_reason === "end_turn" ? "done" : "think";
+    if (tool) return ASKS.has(tool) ? "ask" : READ.has(tool) ? "read" : TYPE.has(tool) ? "type" : "think";
+    if (r.message?.stop_reason !== "end_turn") return "think";
+    const text = content.filter((b) => b.type === "text").map((b) => b.text ?? "").join("").trim();
+    return /\?\s*$/.test(text) ? "ask" : "done"; // a turn that ends on a question waits for you
   }
   return null;
 }
@@ -45,13 +49,22 @@ function tail(file: string, bytes = 65536): string[] {
 export function watchClaude(onMood: (m: Mood) => void): () => void {
   const watchers = new Map<string, FSWatcher>();
   const timers = new Map<string, NodeJS.Timeout>();
+  const quiet = new Map<string, NodeJS.Timeout>();
   const changed = (file: string) => {
     clearTimeout(timers.get(file)); // a burst of appends -> one read, 150 ms later
+    clearTimeout(quiet.get(file));
     timers.set(file, setTimeout(() => {
       timers.delete(file);
       try {
         const mood = moodOf(tail(file));
         if (mood) onMood(mood);
+        // a tool call that gets no result for a while is waiting on you (a permission prompt)
+        if (mood === "read" || mood === "type" || mood === "think") {
+          const size = statSync(file).size;
+          quiet.set(file, setTimeout(() => {
+            try { if (statSync(file).size === size) onMood("ask"); } catch {}
+          }, QUIET_ASK_MS));
+        }
       } catch {} // file rotated or removed
     }, 150));
   };
@@ -68,7 +81,7 @@ export function watchClaude(onMood: (m: Mood) => void): () => void {
   } catch {} // no Claude Code here: nothing to watch
   return () => {
     for (const w of watchers.values()) w.close();
-    for (const t of timers.values()) clearTimeout(t);
+    for (const t of [...timers.values(), ...quiet.values()]) clearTimeout(t);
     watchers.clear();
   };
 }

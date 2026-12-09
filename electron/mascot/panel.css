@@ -125,6 +125,7 @@ body.busy .dot { background: var(--accent); }
 #act { border-color: var(--accent); }
 .card-label { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 #act-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+#act.overview #act-text { max-height: 260px; font-size: 12.5px; line-height: 1.55; }
 .card-buttons { display: flex; gap: 6px; justify-content: flex-end; margin-top: 9px; }
 
 /* ---------- composer ---------- */
@@ -140,7 +141,9 @@ body.busy .dot { background: var(--accent); }
 .tools { display: flex; gap: 4px; align-items: center; margin-top: 7px; }
 .tool { display: flex; align-items: center; gap: 5px; background: none; border: 0; border-radius: 8px; padding: 4px 8px; cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .tool:hover { background: var(--bg-2); color: var(--text); }
-.tool.live { background: var(--accent); color: #fff; }
+.tool.live, .tool[aria-pressed="true"] { background: var(--accent); color: #fff; }
+#mascot { touch-action: none; }
+#mascot.dragging { cursor: grabbing; }
 .tool svg { width: 14px; height: 14px; }
 #shot-chip { margin-left: auto; font-size: 12px; color: var(--muted); }
 #shot-chip button { background: none; border: 0; color: inherit; cursor: pointer; }

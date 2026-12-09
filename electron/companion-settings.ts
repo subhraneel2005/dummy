@@ -15,6 +15,7 @@ export interface Settings {
   roam: boolean; // walks along the bottom of the screen and plays at the edges when idle
   water: boolean; // hourly drink-water reminder
   pos: { x: number; y: number } | null; // where the mascot was left (window top-left while closed)
+  activity: "calm" | "normal" | "lively"; // how often it plays while you use the laptop
 }
 
 const DEFAULTS: Settings = {
@@ -26,6 +27,7 @@ const DEFAULTS: Settings = {
   roam: true,
   water: true,
   pos: null,
+  activity: "normal",
 };
 const settingsFile = () => join(app.getPath("userData"), "companion.json");
 const secretsFile = () => join(app.getPath("userData"), "secrets.json");

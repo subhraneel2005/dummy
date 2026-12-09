@@ -244,6 +244,7 @@ const PET_SPAM = 3;
 let pets = [];
 let clickTimer = 0;
 mascot.addEventListener("click", (e) => {
+  if (Date.now() < suppressClick) return;
   if (e.detail === 0) return toggle(); // Enter/Space on the button: no double-click possible
   if (e.detail === 1) clickTimer = setTimeout(toggle, 250);
 });
@@ -277,11 +278,13 @@ function pet() {
 }
 mascot.addEventListener("dblclick", () => {
   clearTimeout(clickTimer);
+  if (Date.now() < suppressClick) return;
   pet();
 });
 // stroking: moving the pointer back and forth over Clawd (4 turns within 1.2 s) is petting too
 let stroke = { dir: 0, x: 0, turns: [] , until: 0 };
 mascot.addEventListener("pointermove", (e) => {
+  if (e.buttons) return; // a held button is a drag, not a stroke
   const dx = e.clientX - stroke.x;
   if (Math.abs(dx) < 6) return;
   const dir = Math.sign(dx);
@@ -296,7 +299,67 @@ mascot.addEventListener("pointermove", (e) => {
   }
 });
 mascot.addEventListener("pointerenter", touch);
-window.companion.onToggle(toggle);
+// commands from the keyboard shortcuts and the tray
+window.companion.onCommand((cmd) => {
+  if (cmd === "toggle") return toggle();
+  if (form.hidden) toggle();
+  if (cmd === "speak") micBtn.click();
+  if (cmd === "screenshot") shotBtn.click();
+});
+window.companion.onNotice((text) => say(text, "error"));
+window.companion.onNewChat(() => !busy && clearChat());
+
+// control-screen mode: while on, Enter acts on the screen (like Do it), with a fresh screenshot each time
+let prefs = { activity: "normal", climb: true, screen: false };
+const controlBtn = $("control");
+window.companion.onPrefs((p) => {
+  prefs = { ...prefs, ...p };
+  controlBtn.setAttribute("aria-pressed", String(prefs.screen));
+  input.placeholder = prefs.screen ? "Tell me what to do on your screen…" : "Ask anything…";
+});
+controlBtn.addEventListener("click", async () => {
+  if (busy) return;
+  if (!prefs.screen && !localStorage.getItem("doWarned")) {
+    localStorage.setItem("doWarned", "1");
+    return say("Heads-up: in control mode every request sends a screenshot of your whole screen to the model, as it is " +
+      "(personal details on screen are not hidden). You still see the whole plan first. Click Control again to turn it on.");
+  }
+  say(prefs.screen ? "Turning control mode off…" : "GNOME will ask you to allow remote control: turn on “Allow remote interaction” and click Share.");
+  const onNow = await window.companion.screenMode(!prefs.screen);
+  say(onNow ? "Control mode is on: tell me what to do on the screen." : "Control mode is off.");
+});
+
+// drag Clawd itself to move it (a press that moves more than 4 px is a drag, not a click)
+let drag = null;
+mascot.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  drag = { x: e.screenX, y: e.screenY, moving: false, id: e.pointerId };
+});
+mascot.addEventListener("pointermove", (e) => {
+  if (!drag || drag.id !== e.pointerId) return;
+  const dx = e.screenX - drag.x, dy = e.screenY - drag.y;
+  if (!drag.moving && Math.hypot(dx, dy) < 5) return;
+  if (!drag.moving) {
+    drag.moving = true;
+    mascot.setPointerCapture(e.pointerId); // the release still arrives here wherever the pointer is
+    mascot.classList.add("dragging");
+    touch();
+    window.companion.dragStart();
+  }
+});
+const endDrag = (e) => {
+  if (!drag || drag.id !== e.pointerId) return;
+  if (drag.moving) {
+    window.companion.dragEnd();
+    mascot.classList.remove("dragging");
+    suppressClick = Date.now() + 300; // the release that ends a drag is not a click
+    if (!busy && free()) Mascot.play(art, "hop");
+  }
+  drag = null;
+};
+let suppressClick = 0;
+mascot.addEventListener("pointerup", endDrag);
+mascot.addEventListener("pointercancel", endDrag);
 window.companion.onLook((x, y) => {
   lastActive = Date.now();
   if (art.dataset.state === "sleep" && !busy) { // you are back: wake up with a stretch
@@ -327,29 +390,30 @@ input.addEventListener("keydown", (e) => {
   }
 });
 
-// Claude Code activity (only when "React to Claude Code" is on): reading -> looks around, editing -> busy
-// hands, working -> thinking, turn finished -> a hop. Ignored while the companion is answering or listening.
-let claudeTimer = 0;
+// Claude Code (only when "React to Claude Code" is on): a turn finished -> confetti; Claude is waiting for you
+// (a question, a permission prompt) -> waves until something happens. While Claude works, Clawd just lives its life:
+// no endless loop for minutes on end (that was the fan).
+let waveTimer = 0;
 window.companion.onClaude((mood) => {
-  if (busy || !form.hidden || art.dataset.state === "sleep" || Date.now() < walkingUntil) return; // a walk finishes first
-  clearTimeout(claudeTimer);
-  if (mood === "read") {
-    Mascot.set(art, "idle");
-    Mascot.play(art, pick(["read", "look-around"]), 2600);
-  } else if (mood === "type" || mood === "think") {
-    if (art.dataset.state !== "work") Mascot.set(art, "work"); // at the laptop, typing along with Claude
-  } else {
-    rest();
-    Mascot.play(art, pick(["hop", "celebrate"]), 1200);
+  clearInterval(waveTimer);
+  if (art.dataset.state === "sleep") { Mascot.set(art, "idle"); }
+  const ok = () => !busy && form.hidden && art.dataset.state === "idle" && Date.now() >= walkingUntil;
+  if (mood === "done" && ok()) Mascot.play(art, "celebrate", 1300);
+  if (mood === "ask") {
+    let n = 0;
+    const call = () => (++n > 6 ? clearInterval(waveTimer) : ok() && Mascot.play(art, "wave", 1300));
+    call();
+    waveTimer = setInterval(call, 15000); // a wave every 15 s, at most 6, until Claude moves on
   }
-  claudeTimer = setTimeout(() => !busy && form.hidden && rest(), 6000); // quiet for 6 s: back to idle
 });
 
 // idle life: every 10-20 s while you are using the laptop, every 25-45 s when you are away. A stroll along the
 // screen (at an edge it may climb the wall), or a move in place. Asleep after 10 minutes without you; moving the
 // mouse wakes it.
 const pick = (list) => list[Math.floor(Math.random() * list.length)];
-const MOVES = ["look-around", "sway", "hop", "juggle", "stretch", "wave", "sweep", "conduct", "read", "celebrate"];
+// time pass and sports (the Sprout fallback art ignores moves it does not have)
+const MOVES = ["look-around", "sway", "hop", "juggle", "stretch", "sweep", "conduct", "read", "dribble", "jump-rope",
+  "kick", "pushups", "juggle", "dribble"];
 const free = () => !busy && panel.hidden && art.dataset.state === "idle";
 let walkingUntil = 0;
 async function stroll() {
@@ -368,15 +432,17 @@ async function stroll() {
   if (walk.edge) setTimeout(() => free() && Mascot.play(art, pick(["juggle", "stretch", "celebrate", "look-around", "sweep"]), 2600), walk.ms + 300);
   return true;
 }
+const GAP = { calm: [45000, 75000], normal: [6000, 12000], lively: [3000, 6000] }; // while you use the laptop
 (function idle() {
   const active = Date.now() - lastActive < 60000;
+  const [lo, hi] = active ? GAP[prefs.activity] ?? GAP.normal : [30000, 50000];
   setTimeout(async () => {
     if (free() && Date.now() >= walkingUntil) {
       if (Date.now() - Math.max(lastUse, lastActive) > SLEEP_AFTER) Mascot.set(art, "sleep");
-      else if (!(Math.random() < 0.35 && (await stroll()))) Mascot.play(art, pick(MOVES), 2600);
+      else if (!(Math.random() < 0.4 && (await stroll()))) Mascot.play(art, pick(MOVES), 2600);
     }
     idle();
-  }, active ? 10000 + Math.random() * 10000 : 30000 + Math.random() * 20000);
+  }, lo + Math.random() * (hi - lo));
 })();
 
 // ---------- reminders: Clawd waves to call you, then shows a small card ----------
@@ -405,12 +471,13 @@ form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const question = input.value.trim();
   if (!question || busy) return;
+  if (prefs.screen) return doIt(); // control mode: every request acts on the screen (act.js)
   touch();
   archive();
   addUser(question);
   input.value = "";
   setBusy(true);
-  Mascot.set(art, "think");
+  Mascot.set(art, "work"); // Clawd at its laptop while it works on your request
   showFiles([]);
   actions.hidden = true;
   shotChip.hidden = true; // the screenshot goes with this question

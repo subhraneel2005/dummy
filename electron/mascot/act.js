@@ -7,12 +7,20 @@ let actId = null;
 let actShownAt = 0;
 
 const actAll = document.getElementById("act-all");
-window.companion.onActCard((id, text, more) => {
+const actYes = document.getElementById("act-yes");
+const actNo = document.getElementById("act-no");
+const actLabel = actBox.querySelector(".card-label");
+// the overview card shows the whole plan: Approve all / Step by step / Cancel; a step card: Approve / Deny
+window.companion.onActCard((id, text, opts) => {
   actId = id;
   actBox.hidden = !id;
   if (!id) return;
-  actAll.hidden = !(more > 0);
-  actAll.textContent = `Approve all (${more + 1})`;
+  actAll.hidden = !opts.overview;
+  actBox.classList.toggle("overview", Boolean(opts.overview));
+  actLabel.textContent = opts.overview ? "Clawd plans to:" : "Clawd wants to:";
+  actYes.textContent = opts.overview ? "Step by step" : "Approve";
+  actYes.classList.toggle("accent", !opts.overview);
+  actNo.textContent = opts.overview ? "Cancel" : "Deny (stop)";
   if (form.hidden) setOpen(true);
   bubble.hidden = true; // room for the card
   actText.textContent = text; // textContent: model text is never run as HTML
@@ -26,13 +34,14 @@ function decide(yes) { // true, false or "all"
   actId = null;
   actBox.hidden = true;
   if (yes) thinking("Working");
-  Mascot.set(art, "think");
+  Mascot.set(art, "work");
 }
 document.getElementById("act-yes").addEventListener("click", () => decide(true));
 document.getElementById("act-no").addEventListener("click", () => decide(false));
 actAll.addEventListener("click", () => decide("all"));
 
-doBtn.addEventListener("click", async () => {
+doBtn.addEventListener("click", () => doIt());
+async function doIt() {
   if (busy) return;
   const text = input.value.trim();
   if (!text) return say("Type what to do first, e.g. “fill the form at https://… with my details” or “click Save”.");
@@ -46,7 +55,7 @@ doBtn.addEventListener("click", async () => {
   addUser(text);
   input.value = "";
   setBusy(true);
-  Mascot.set(art, "think");
+  Mascot.set(art, "work");
   showFiles([]);
   actions.hidden = true;
   thinking("Planning");
@@ -63,4 +72,4 @@ doBtn.addEventListener("click", async () => {
   input.value = "";
   speak([r.say, r.done.length ? "**Done**\n- " + r.done.join("\n- ") : "Nothing done.",
     r.skipped.length ? "**Skipped**\n- " + r.skipped.join("\n- ") : ""].filter(Boolean).join("\n\n"));
-});
+}

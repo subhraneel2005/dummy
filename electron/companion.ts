@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
-import { act, registerAct } from "./companion-act.js";
+import { act, registerAct, screenModeOn, setScreenMode } from "./companion-act.js";
 import {
   hasSecret, isFirstRun, loadSettings, readSecret, saveSecret, saveSettings, type Backend, type Settings,
 } from "./companion-settings.js";
@@ -80,7 +80,10 @@ function createWindow() {
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.loadFile(join(assets, "index.html"));
   win.once("ready-to-show", () => on && win?.showInactive());
-  win.webContents.on("did-finish-load", sendAnchor);
+  win.webContents.on("did-finish-load", () => {
+    sendAnchor();
+    sendPrefs();
+  });
   win.on("move", onMoved);
   win.on("show", () => {
     win?.setVisibleOnAllWorkspaces(true); // else it stays on its first workspace; GNOME ignores it before the window is shown
@@ -136,6 +139,10 @@ function computeAnchor() {
 function sendAnchor() {
   computeAnchor();
   win?.webContents.send("anchor", anchor.h, anchor.v);
+}
+// what the page needs to know: how lively to be, whether control-screen mode is on
+function sendPrefs() {
+  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn() });
 }
 
 function fit(width: number, height: number, open: boolean, form: boolean) {
@@ -224,14 +231,14 @@ function stroll() {
   // at a side edge: sometimes climb the wall, look around up there, and come back down
   const wall = b.x <= minX + 2 ? "left" : b.x >= maxX - 2 ? "right" : null;
   const room = b.y - wa.y - 20;
-  if (wall && room > 120 && Math.random() < 0.5) {
+  if (wall && room > 120 && Math.random() < 0.75) {
     const rise = Math.round(120 + Math.random() * Math.min(room - 120, 280));
     const up = (rise / (WALK_SPEED * 0.85)) * 1000, hang = 1800; // climbing is a bit slower than walking
     runWalk(b, [{ dx: 0, dy: -rise, ms: up }, { dx: 0, dy: 0, ms: hang }, { dx: 0, dy: rise, ms: up }]);
     walkHome = { x: b.x, y: b.y };
     return { climb: wall, up, hang, down: up, ms: up * 2 + hang };
   }
-  const edge = Math.random() < 0.4; // sometimes off to a screen edge to play there
+  const edge = Math.random() < 0.55; // often off to a screen edge, to play or climb there
   const target = edge ? (Math.random() < 0.5 ? minX : maxX) : Math.round(minX + Math.random() * (maxX - minX));
   const dist = target - b.x;
   if (Math.abs(dist) < 40) return null;
@@ -412,6 +419,7 @@ function applySettings(next: Settings) {
   send({ config: brainConfig() });
   stopWatch?.();
   stopWatch = settings.reactClaude && on ? watchClaude((mood) => win?.webContents.send("claude-activity", mood)) : null;
+  sendPrefs();
   buildMenu();
 }
 
@@ -450,48 +458,97 @@ function setOn(next: boolean) {
   applySettings(settings); // starts or stops the Claude Code watcher
 }
 
+const SHORTCUTS = "Super+Shift+C open · V speak · S screenshot · X control screen";
+
+async function toggleScreenMode(want = !screenModeOn()) {
+  const r = await setScreenMode(want, () => { sendPrefs(); buildMenu(); }); // GNOME asks when it turns on
+  if (r.error) win?.webContents.send("notice", "Control screen was not allowed: " + r.error);
+  sendPrefs();
+  buildMenu();
+}
+
 function buildMenu() {
   if (!tray) return;
-  const state = !on ? "off" : !brainProc ? "stopped" : busy ? "answering…" : "ready";
-  tray.setToolTip(`Companion: ${BACKEND_NAMES[settings.backend]}, ${state}`);
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: `${BACKEND_NAMES[settings.backend]}: ${state}`, enabled: false },
-      { label: on ? "Sleep (keep only this icon)" : "Wake up", click: () => setOn(!on) },
-      { label: "Ask…", enabled: on, click: openInput },
-      { type: "separator" },
-      { label: "Use my notes (personal answers)", type: "checkbox", checked: settings.useNotes,
-        click: () => applySettings({ ...settings, useNotes: !settings.useNotes }) },
-      { label: "React to Claude Code", type: "checkbox", checked: settings.reactClaude,
-        click: () => applySettings({ ...settings, reactClaude: !settings.reactClaude }) },
-      { label: "Walk around and play", type: "checkbox", checked: settings.roam,
-        click: () => applySettings({ ...settings, roam: !settings.roam }) },
-      { label: "Drink-water reminder (hourly)", type: "checkbox", checked: settings.water,
-        click: () => applySettings({ ...settings, water: !settings.water }) },
-      { label: "Start at login", type: "checkbox", checked: existsSync(autostartFile),
-        click: (item) => { setAutostart(item.checked); buildMenu(); } },
-      { type: "separator" },
+  const state = !on ? "asleep" : !brainProc ? "brain stopped" : busy ? "working…" : "ready";
+  const toggle = (key: "useNotes" | "reactClaude" | "roam" | "water") => () => applySettings({ ...settings, [key]: !settings[key] });
+  const level = (activity: Settings["activity"]) => ({ label: { calm: "Calm (every minute or so)", normal: "Normal (every 6-12 s while you work)", lively: "Lively (every 3-6 s)" }[activity],
+    type: "radio" as const, checked: settings.activity === activity, click: () => applySettings({ ...settings, activity }) });
+  tray.setToolTip(`Clawd: ${BACKEND_NAMES[settings.backend]}, ${state}`);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: `Clawd · ${BACKEND_NAMES[settings.backend]} · ${state}`, enabled: false },
+    { label: "Open Clawd", enabled: on, click: openInput },
+    { label: "New chat", enabled: on, click: () => { chatId = null; win?.webContents.send("new-chat"); } },
+    { label: "Speak", enabled: on, click: () => sendCommand("speak") },
+    { label: "Control screen mode", type: "checkbox", checked: screenModeOn(), enabled: on, click: (i) => toggleScreenMode(i.checked) },
+    { type: "separator" },
+    { label: "Brain", submenu: [
+      { label: "Use my notes when a question is about me", type: "checkbox", checked: settings.useNotes, click: toggle("useNotes") },
       { label: "Free memory now (stop the model)", enabled: on && Boolean(brainProc), click: () => send({ sleep: true }) },
       { label: "Restart brain", enabled: on, click: () => { stopBrain(); startBrain(); } },
-      { label: "Setup…", click: openSetup },
-      { type: "separator" },
-      { label: "Quit", click: () => app.quit() },
-    ]),
-  );
+      { label: "Setup (model, keys, vault)…", click: openSetup },
+    ] },
+    { label: "Mascot", submenu: [
+      { label: "Walk, play and climb walls", type: "checkbox", checked: settings.roam, click: toggle("roam") },
+      { type: "separator" }, level("calm"), level("normal"), level("lively"), { type: "separator" },
+      { label: "React to Claude Code (confetti when done, wave when it asks)", type: "checkbox", checked: settings.reactClaude, click: toggle("reactClaude") },
+      { label: "Drink-water reminder (hourly)", type: "checkbox", checked: settings.water, click: toggle("water") },
+      { label: "Put back in the corner", enabled: on, click: () => { settings = { ...settings, pos: null }; saveSettings(settings); win?.destroy(); createWindow(); } },
+    ] },
+    { label: "Data", submenu: [
+      { label: "Open saved chats", click: () => shell.openPath(CHATS_DIR) },
+      { label: "Open logs", click: () => shell.openPath(join(CACHE_DIR, "logs")) },
+      { label: "Delete all saved chats…", click: () => confirmClear("chats") },
+      { label: "Clear cache (note copy and logs)…", click: () => confirmClear("cache") },
+    ] },
+    { label: "Start at login", type: "checkbox", checked: existsSync(autostartFile), click: (item) => { setAutostart(item.checked); buildMenu(); } },
+    { label: "Keyboard shortcuts", submenu: [
+      { label: SHORTCUTS, enabled: false },
+      { label: "Install them in GNOME", click: installShortcuts },
+    ] },
+    { type: "separator" },
+    { label: on ? "Sleep (keep only this icon)" : "Wake up", click: () => setOn(!on) },
+    { label: "Quit", click: () => app.quit() },
+  ]));
+}
+
+const CHATS_DIR = join(homedir(), ".local", "share", "claude-companion", "chats");
+const CACHE_DIR = join(homedir(), ".cache", "claude-companion");
+function confirmClear(what: "chats" | "cache") {
+  const r = dialog.showMessageBoxSync({ type: "question", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0,
+    message: what === "chats" ? "Delete all saved chats? This cannot be undone." : "Clear the cache?",
+    detail: what === "chats" ? CHATS_DIR : "The redacted copy of your notes (rebuilt on the next question) and the logs. Sign-ins are kept." });
+  if (r !== 1) return;
+  if (!brainProc) startBrain();
+  send({ clear: what });
+  if (what === "chats") { chatId = null; win?.webContents.send("new-chat"); }
+}
+
+// GNOME custom shortcuts (Wayland lets apps grab no global keys): each runs companion.sh with a flag
+function installShortcuts() {
+  execFile("sh", [join(import.meta.dirname, "..", "scripts", "install-shortcuts.sh")], (err, out) =>
+    dialog.showMessageBox({ message: err ? "Could not install the shortcuts" : "Shortcuts installed", detail: err ? err.message : out }));
+}
+
+// a command from a shortcut, the tray or a second launch, carried out by the page
+function sendCommand(cmd: "toggle" | "speak" | "screenshot") {
+  if (!win) return;
+  win.showInactive();
+  win.webContents.send("command", cmd);
 }
 
 function openInput() {
   if (!win) return;
   win.show();
   win.focus();
-  win.webContents.send("toggle-input");
+  win.webContents.send("command", "toggle");
 }
 
 function startCompanion() {
   if (!tray) tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));
   setOn(true);
-  if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
+  win?.webContents.once("did-finish-load", () => runFlagsAtStart(process.argv));
 }
+let runFlagsAtStart = (_argv: string[]) => {}; // set once the flag handler exists (below)
 
 // ---------- setup page API ----------
 
@@ -603,6 +660,29 @@ function registerIpc() {
     }
   });
   ipcMain.on("companion:new-chat", () => (chatId = null));
+  // dragging the mascot itself: once the page says a drag started, the window follows the real cursor (read
+  // here, so it cannot drift the way page coordinates do while the window moves under them) until the release
+  let dragTimer: NodeJS.Timeout | null = null;
+  ipcMain.on("companion:drag-start", (event) => {
+    if (!win || event.sender !== win.webContents || dragTimer) return;
+    stopWalk();
+    const b = win.getBounds(), c = screen.getCursorScreenPoint();
+    const off = { x: c.x - b.x, y: c.y - b.y };
+    dragTimer = setInterval(() => {
+      const p = screen.getCursorScreenPoint();
+      win?.setPosition(p.x - off.x, p.y - off.y);
+    }, 16);
+  });
+  ipcMain.on("companion:drag-end", () => {
+    if (dragTimer) clearInterval(dragTimer);
+    dragTimer = null;
+    if (win) win.setBounds(clampToScreen(win.getBounds()));
+    onMoved(); // saves the place and picks the side to open towards
+  });
+  ipcMain.handle("companion:screen-mode", async (_event, want: unknown) => {
+    await toggleScreenMode(want === true);
+    return screenModeOn();
+  });
   ipcMain.on("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
   ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   ipcMain.handle("companion:speak", () => speak(lastAnswer));
@@ -644,6 +724,7 @@ function registerIpc() {
       roam: settings.roam, // tray-only settings stay as they are
       water: settings.water,
       pos: settings.pos,
+      activity: settings.activity,
     });
     return { ok: true };
   });
@@ -665,13 +746,20 @@ function registerIpc() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // companion.sh flags (the GNOME shortcuts run these): --toggle-talk, --speak, --screen, --control, --setup
+  runFlagsAtStart = (argv) => argv.some((a) => /^--(toggle-talk|speak|screen|control)$/.test(a)) && runFlags(argv);
+  const runFlags = (argv: string[]) => {
+    if (argv.includes("--control")) toggleScreenMode();
+    else if (argv.includes("--speak")) sendCommand("speak");
+    else if (argv.includes("--screen")) sendCommand("screenshot");
+    else if (argv.includes("--toggle-talk")) openInput();
+    else win?.showInactive();
+  };
   app.on("second-instance", (_event, argv) => {
-    if (argv.includes("--setup")) openSetup();
-    else if (on) argv.includes("--toggle-talk") ? openInput() : win?.showInactive();
-    else {
-      setOn(true); // starting it again while disconnected reconnects
-      if (argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
-    }
+    if (argv.includes("--setup")) return openSetup();
+    if (on) return runFlags(argv);
+    setOn(true); // starting it again while asleep wakes it
+    win?.webContents.once("did-finish-load", () => runFlags(argv));
   });
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("before-quit", () => (quitting = true));
