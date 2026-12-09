@@ -376,7 +376,7 @@ def transcribe(key, audio):
 
 KEYS = ("Tab", "Return", "Escape", "BackSpace", "Up", "Down", "Left", "Right", "Home", "End", "Page_Up", "Page_Down", "space")
 # never typed for the user, whatever the model or the store says (HANDOFF: no passwords or payment data)
-SECRET_KEY = re.compile(r"pass|pwd|card|cvv|cvc|iban|ifsc|account|bank|upi|otp|pin(?!code)|secret|token", re.I)
+SECRET_KEY = re.compile(r"pass(?!port)|pwd|card|cvv|cvc|iban|ifsc|account|bank|upi|otp|pin(?!code)|secret|token", re.I)
 CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 
 
@@ -384,8 +384,8 @@ def act_prompt(request, store, page=None):
     keys = ", ".join(k for k, v in store.items() if v and not k.startswith("file.") and not SECRET_KEY.search(k))
     if page:
         listing = "\n".join(f'[{f["ref"]}] {f["role"]} "{f["name"]}"' for f in page["fields"])
-        where = (f"a web page titled \"{page.get('title', '')}\". Its elements, as [ref] role \"label\":\n"
-                 + pii.redact(listing, store))
+        where = pii.redact(f"a web page titled \"{page.get('title', '')}\". Its elements, as [ref] role \"label\":\n"
+                           + listing, store)  # the title too: it can hold a name or email
         steps = ('{"do": "fill", "ref": <ref>, "value": "<text>"} to fill a field (for dropdowns, the option text; for '
                  'dates, yyyy-mm-dd), {"do": "click", "ref": <ref>} to click a button, checkbox or link')
     else:
@@ -654,7 +654,7 @@ def selftest():
     assert fill_reply("{{phone.primary|intl}} {{nope}}", store) == ("+919000012345 {{nope}}", ["phone.primary"], ["nope"])
     assert fill_reply("[A b](file:///vault/A%20b.md) ok", store)[0] == "A b ok"
     # act: placeholders only in the prompt; values filled locally; secrets, card numbers and junk dropped
-    page = {"title": "Sign up", "fields": [{"ref": 1, "role": "textbox", "name": "Phone 9000012345"},
+    page = {"title": "Sign up - Test Person", "fields": [{"ref": 1, "role": "textbox", "name": "Phone 9000012345"},
                                            {"ref": 2, "role": "textbox", "name": "Password"}]}
     prompt = act_prompt("fill my phone, I am Test Person", store, page)
     assert "9000012345" not in prompt and "Test Person" not in prompt and "{{phone.primary}}" in prompt, prompt
@@ -665,6 +665,7 @@ def selftest():
     assert plan["actions"] == [{"do": "fill", "ref": 1, "value": "+919000012345", "personal": True},
                                {"do": "click", "ref": 2}], plan
     assert len(plan["skipped"]) == 3, plan
+    assert not SECRET_KEY.search("passport.number") and SECRET_KEY.search("bank.password")
     screen = check_plan('{"actions": [{"do": "click", "x": 500, "y": 1200}, {"do": "click", "x": 10, "y": 20},'
                         '{"do": "type", "text": "{{name.full}}"}, {"do": "key", "name": "F12"}, {"do": "fill", "ref": 1}]}',
                         store)
