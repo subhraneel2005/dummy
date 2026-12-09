@@ -1,6 +1,6 @@
 // Floating mascot + tray. Talks only to pii/brain.py, which does the redaction and the sandboxing.
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from "electron";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
 const assets = join(import.meta.dirname, "..", "mascot");
@@ -43,6 +43,20 @@ function resize(open: boolean) {
   win.setBounds({ ...size, x: now.x + now.width - size.width, y: now.y + now.height - size.height });
 }
 
+// eyes follow the cursor: 10 polls a second, sent only when the direction changes
+let lastLook = "";
+function followCursor() {
+  if (!win?.isVisible()) return;
+  const cursor = screen.getCursorScreenPoint();
+  const b = win.getBounds();
+  const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+  const dx = clamp((cursor.x - (b.x + b.width - 56)) / 400); // mascot centre: 56 px in from the corner
+  const dy = clamp((cursor.y - (b.y + b.height - 56)) / 400);
+  const look = `${dx.toFixed(2)},${dy.toFixed(2)}`;
+  if (look !== lastLook) win.webContents.send("look", dx, dy);
+  lastLook = look;
+}
+
 function openInput() {
   if (!win) return;
   win.show();
@@ -68,21 +82,47 @@ function buildMenu(on: boolean) {
   );
 }
 
-function ask(question: string): Promise<unknown> {
-  return new Promise((resolve) => {
-    // the question goes over stdin so it never shows up in the process list
-    const child = spawn("python3", ["-B", brain, "ask"], { stdio: ["pipe", "pipe", "ignore"] });
-    let out = "";
-    child.stdout.on("data", (chunk) => (out += chunk));
-    child.on("error", (error) => resolve({ error: error.message }));
-    child.on("close", () => {
+// One brain process for the app's whole life: it keeps the model warm, so answers take ~3 s instead of ~18 s.
+// Questions go over stdin (never the process list), one JSON line each; the busy guard keeps them one at a time.
+let brainProc: ChildProcessWithoutNullStreams | null = null;
+let pending: ((reply: unknown) => void) | null = null;
+let buffered = "";
+
+function startBrain() {
+  const child = spawn("python3", ["-B", brain, "serve"]);
+  brainProc = child;
+  child.stderr.resume();
+  child.stdout.on("data", (chunk) => {
+    buffered += chunk;
+    let end;
+    while ((end = buffered.indexOf("\n")) >= 0) {
+      const line = buffered.slice(0, end);
+      buffered = buffered.slice(end + 1);
+      let reply: unknown;
       try {
-        resolve(JSON.parse(out));
+        reply = JSON.parse(line);
       } catch {
-        resolve({ error: "The brain returned nothing. Run: python3 pii/brain.py check" });
+        reply = { error: "The brain sent something unreadable." };
       }
-    });
-    child.stdin.end(question);
+      pending?.(reply);
+      pending = null;
+    }
+  });
+  child.on("exit", () => {
+    if (brainProc !== child) return;
+    brainProc = null;
+    buffered = "";
+    pending?.({ error: "The brain stopped. Run: python3 pii/brain.py check" });
+    pending = null;
+  });
+  child.on("error", () => {}); // "exit" above reports it
+}
+
+function ask(question: string): Promise<unknown> {
+  if (!brainProc) startBrain(); // it died: the next question restarts it (cold, ~18 s)
+  return new Promise((resolve) => {
+    pending = resolve;
+    brainProc!.stdin.write(JSON.stringify({ question }) + "\n");
   });
 }
 
@@ -104,8 +144,11 @@ if (!app.requestSingleInstanceLock()) {
       busy = false;
     }
   });
+  app.on("will-quit", () => brainProc?.stdin.end()); // EOF: the brain closes agy and the keyring proxy
   app.whenReady().then(() => {
+    startBrain();
     createWindow();
+    setInterval(followCursor, 100);
     // the shortcut may be what starts the app
     if (process.argv.includes("--toggle-talk")) win?.webContents.once("did-finish-load", openInput);
     tray = new Tray(nativeImage.createFromPath(join(assets, "tray-on.png")));

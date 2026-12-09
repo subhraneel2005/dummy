@@ -1,0 +1,86 @@
+/* Sprout's look and moods. States: idle listen think talk sad sleep. One-shot moves: blink hop look-around sway. */
+.mascot { display: inline-block; width: 96px; height: 96px; }
+.sprout-art { width: 100%; height: 100%; overflow: visible; }
+.sprout-art * { transform-box: view-box; }
+.shadow { fill: rgba(0, 0, 0, .18); transform-origin: 50px 94px; }
+.figure { transform-origin: 50px 92px; transition: transform .35s cubic-bezier(.3, 1.6, .5, 1); }
+.body { fill: url(#skin); }
+.belly { fill: #c9f4ec; opacity: .5; }
+.foot { fill: #23807a; }
+.arm ellipse { fill: #36aaa1; }
+.arm-l { transform-origin: 19px 63px; }
+.arm-r { transform-origin: 81px 63px; }
+.sprout { transform-origin: 50px 32px; transition: transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+.stem { fill: none; stroke: #2c7a6b; stroke-width: 2.6; stroke-linecap: round; }
+.leaf { fill: #8be39a; }
+.leaf2 { fill: #5cc27a; }
+.cheek { fill: #ff8fa3; opacity: .4; }
+.eye { fill: #13222a; }
+.glint { fill: #fff; }
+.eyes { transform-origin: 50px 57px; transition: transform .2s; }
+.look { transition: transform .25s ease-out; }
+.mouth { fill: none; stroke: #13222a; stroke-width: 2.4; stroke-linecap: round; }
+.mouth.open { fill: #13222a; stroke: none; opacity: 0; }
+.mouth.frown { opacity: 0; }
+.zzz { opacity: 0; fill: #8fb3b0; font: 700 11px system-ui, sans-serif; }
+
+/* idle: no endless motion (in a transparent window it cost ~35% CPU). Life comes from blinks, eyes
+   that follow the cursor and a fidget every 25-45 s; endless motion only while thinking or talking. */
+[data-state="idle"] .sprout { transform: rotate(-5deg); }
+@keyframes breathe { 50% { transform: scale(1.025, .975); } }
+
+/* listen (input open): leans in, eyes a little bigger, leaf stands up */
+[data-state="listen"] .sprout { transform: rotate(-3deg) scale(1.08); }
+[data-state="listen"] .eyes { transform: scale(1.12); }
+[data-state="listen"] .arm-r { transform: rotate(-20deg); }
+
+/* think: eyes up and to the side, leaf twirls, small bob */
+[data-state="think"] .figure { animation: bob 1.1s ease-in-out infinite; }
+[data-state="think"] .sprout { animation: twirl 1.1s ease-in-out infinite; }
+[data-state="think"] .look { transform: translate(-2.4px, -2.6px) !important; }
+[data-state="think"] .smile { transform: translate(0, 0) scaleX(.6); transform-origin: 50px 72px; }
+@keyframes bob { 50% { transform: translateY(-2px) scale(.99, 1.01); } }
+@keyframes twirl { 0%, 100% { transform: rotate(-18deg); } 50% { transform: rotate(22deg) scaleX(-1); } }
+
+/* talk: mouth opens and closes while the words appear */
+[data-state="talk"] .smile { opacity: 0; }
+[data-state="talk"] .open { animation: chatter .26s steps(2) infinite; }
+[data-state="talk"] .figure { animation: breathe 1.1s ease-in-out infinite; }
+[data-state="talk"] .arm-r { animation: wave .55s ease-in-out infinite alternate; }
+@keyframes chatter { 0% { opacity: 1; } 100% { opacity: .15; } }
+@keyframes wave { from { transform: rotate(-10deg); } to { transform: rotate(-38deg); } }
+
+.sway .sprout { animation: sway 1.6s ease-in-out; }
+@keyframes sway { 30% { transform: rotate(-16deg); } 70% { transform: rotate(10deg); } }
+
+/* sad (an error): slumps, leaf droops, mouth turns down */
+[data-state="sad"] .figure { transform: scale(1.04, .93); }
+[data-state="sad"] .sprout { transform: rotate(38deg) translateY(2px); }
+[data-state="sad"] .smile { opacity: 0; }
+[data-state="sad"] .frown { opacity: 1; }
+[data-state="sad"] .look { transform: translate(0, 1.6px) !important; }
+[data-state="sad"] .eyes { transform: scaleY(.8); }
+
+/* sleep (3 min unused): eyes shut, leaf flopped, z's; perfectly still so it costs nothing */
+[data-state="sleep"] .eyes { transform: scaleY(.12); }
+[data-state="sleep"] .figure { transform: scale(1.03, .97); }
+[data-state="sleep"] .sprout { transform: rotate(28deg); }
+[data-state="sleep"] .smile { transform: scaleX(.5); transform-origin: 50px 72px; }
+[data-state="sleep"] .zzz { opacity: 1; }
+
+/* one-shot moves */
+.blink .eyes { transform: scaleY(.1) !important; transition-duration: .06s; }
+.hop .figure { animation: hop .7s cubic-bezier(.3, .7, .4, 1) !important; }
+.hop .shadow { animation: hop-shadow .7s ease-out; }
+@keyframes hop {
+  0% { transform: none; }
+  18% { transform: scale(1.1, .86); }               /* squash: getting ready */
+  45% { transform: translateY(-11px) scale(.93, 1.08); } /* stretch: in the air */
+  72% { transform: scale(1.08, .9); }               /* land */
+  100% { transform: none; }
+}
+@keyframes hop-shadow { 45% { transform: scale(.7); opacity: .6; } }
+.look-around .look { animation: look-around 1.6s ease-in-out; }
+@keyframes look-around { 25% { transform: translate(-2.6px, 0); } 65% { transform: translate(2.6px, -.5px); } }
+
+@media (prefers-reduced-motion: reduce) { .mascot * { animation: none !important; transition: none !important; } }

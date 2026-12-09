@@ -6,8 +6,21 @@ The model reads a copy of the notes outside `Confidential/`, with the values fro
 ## How it works
 
 1. `pii/brain.py` copies every note outside `Confidential/` into a cache, replacing your personal details with `{{key}}` names.
-2. The Antigravity CLI (`agy`) runs inside `bwrap`. It can see that copy and its own empty home, nothing else of yours.
-3. The reply comes back with `{{key}}` names; local code fills in the values for display.
+2. For each question it picks the few notes that share the question's rarer words and puts them, plus a list of all note names, in the prompt.
+3. The Antigravity CLI (`agy`) runs inside `bwrap` and stays running between questions. It sees no files of yours at all, only the prompt.
+4. The reply comes back with `{{key}}` names; local code fills in the values for display. If the reply names a note it was not given, that note is sent and the question asked once more.
+
+Speed: about 3-4 s per answer (8 s when the follow-up runs). The first question after start-up waits for `agy` to warm up (~10 s). A fresh `agy` session starts every 6 questions so prompts stay small.
+
+## The mascot
+
+Sprout, an original character (`electron/mascot/art.js`, `art.css`). Open `electron/mascot/sheet.html` in a browser to see every mood.
+
+- Idle: still. It blinks at uneven gaps, its eyes follow the cursor, and every 25-45 s it looks around, sways its leaf or hops.
+- Listening (input open), thinking (leaf twirls), talking (mouth moves while the answer types out), a happy hop when the answer is done, sad on an error.
+- Asleep after 3 minutes unused, woken by hovering over it.
+- Endless motion only while thinking or talking: in a transparent window it cost ~35% CPU, idle is now ~4%.
+- `prefers-reduced-motion` turns all motion off.
 
 ## Set up
 
@@ -27,6 +40,7 @@ Bind a desktop keyboard shortcut to `electron/scripts/companion.sh --toggle-talk
 ## Limits
 
 - Redaction only catches what is in your details file, plus email, phone and ID-number patterns.
+- Note picking is word matching, not meaning: a question worded differently from the note can miss it.
 - `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
 - City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
