@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The companion's brain. The model only ever sees a redacted copy of the vault, inside a sandbox.
 
-brain.py serve             one JSON question per stdin line -> one JSON reply per stdout line, agy kept warm
+brain.py serve             JSON lines on stdin (config / warm / sleep / question) -> one JSON reply per question
+brain.py status            which backends are installed and signed in (for Setup)
 brain.py ask "question"    the same, once (cold start, ~18 s)
 brain.py check             prove the sandbox cannot see private paths
 brain.py selftest
@@ -266,27 +267,146 @@ def fill_reply(answer, store):
     return pii.HOLE.sub(one, answer), used, missing
 
 
+def plain_prompt(question, store):
+    """'Use my notes' off: no notes, no placeholders; the question is still redacted."""
+    return ("You are a desktop companion. Answer briefly in plain text, no links or markdown. Do not plan, do not "
+            "use tools.\n\nRequest: " + pii.redact(question, store))
+
+
+class ClaudeSession(Session):
+    """Claude Code in the same sandbox: empty home (no hooks, plugins or memory of yours), no tools, no MCP.
+    Signs in with the token from `claude setup-token`, passed in the environment, never a copied login file."""
+
+    def __init__(self, token, model):
+        if not token:
+            raise RuntimeError("Claude Code needs a token: run `claude setup-token` and paste it in Setup")
+        home = CACHE + "/claude-home"
+        os.makedirs(home, mode=0o700, exist_ok=True)
+        binary = os.path.realpath(shutil.which("claude") or HOME + "/.local/bin/claude")
+        cmd = [c if c != AGY_HOME else home for c in sandbox()]
+        cmd += ["--ro-bind", binary, "/opt/claude"]
+        self.proxy = contextlib.ExitStack()
+        # the token is the first stdin line (never argv or a file, which other processes could read);
+        # sh's `read` takes exactly that line, the JSON turns that follow go to claude
+        self.proc = subprocess.Popen(cmd + [
+            "/bin/sh", "-c", 'read -r CLAUDE_CODE_OAUTH_TOKEN; export CLAUDE_CODE_OAUTH_TOKEN; exec /opt/claude "$@"', "sh",
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", model or "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.proc.stdin.write(token.strip() + "\n")
+        self.proc.stdin.flush()
+        self.lines, self.turns = queue.Queue(), 0
+        threading.Thread(target=lambda: [self.lines.put(l) for l in self.proc.stdout] + [self.lines.put(None)],
+                         daemon=True).start()
+
+    def turn(self, prompt):
+        self.turns += 1
+        self.proc.stdin.write(json.dumps({"type": "user", "message": {"role": "user", "content": prompt}}) + "\n")
+        self.proc.stdin.flush()
+        end = time.monotonic() + TURN_TIMEOUT
+        while True:
+            line = self.lines.get(timeout=max(0.1, end - time.monotonic()))
+            if line is None:
+                raise RuntimeError("claude stopped (is the token right?)")
+            event = json.loads(line)
+            if event.get("type") == "result":
+                if event.get("is_error") or not str(event.get("result", "")).strip():
+                    raise RuntimeError(str(event.get("result") or "claude returned an error")[:200])
+                return event["result"].strip()
+
+
+class GeminiAPI:
+    """Direct API call, the way dummy's own chat works: ~1 s, no CLI, no sandbox (it has no tools to sandbox)."""
+    turns = 0
+
+    def __init__(self, key, model):
+        if not key:
+            raise RuntimeError("No Gemini API key saved: open Setup from the tray")
+        self.key, self.model = key, model or "gemini-2.5-flash-lite"
+
+    def turn(self, prompt):
+        import urllib.error, urllib.request
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
+        body = json.dumps({"contents": [{"role": "user", "parts": [{"text": prompt}]}]}).encode()
+        req = urllib.request.Request(url, body, {"Content-Type": "application/json", "x-goog-api-key": self.key})
+        try:
+            with urllib.request.urlopen(req, timeout=TURN_TIMEOUT) as r:
+                data = json.load(r)
+        except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
+            raise RuntimeError(f"Gemini API {e.code}: {e.read()[:200].decode(errors='replace')}")
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        answer = "".join(p.get("text", "") for p in parts).strip()
+        if not answer:
+            raise RuntimeError("Gemini API returned no text")
+        return answer
+
+    def close(self):
+        pass
+
+
+IDLE_STOP = 600  # seconds without a question before the backend process is stopped (it holds ~250 MB)
+TIMINGS = CACHE + "/timings.log"
+
+
 class Brain:
     def __init__(self):
         self.session, self.stamp, self.sources = None, None, {}
+        self.config = {"backend": "agy", "use_notes": True}
+        self.lock = threading.RLock()
+        self.idle = None
+
+    def configure(self, config):
+        global VAULT
+        with self.lock:
+            if config.get("vault") and config["vault"] != VAULT:
+                VAULT, self.stamp = config["vault"], None
+            if any(config.get(k) != self.config.get(k) for k in ("backend", "key", "model")):
+                self.drop()
+            self.config = {**self.config, **config}
+
+    def _new_session(self):
+        b, c = self.config["backend"], self.config
+        if b == "gemini-api":
+            return GeminiAPI(c.get("key"), c.get("model"))
+        if b == "claude":
+            return ClaudeSession(c.get("key"), c.get("model"))
+        return Session()
 
     def warm(self):
-        if self.session is None:
-            self.session = Session()
+        with self.lock:
+            if self.session is None:
+                self.session = self._new_session()
+            self._arm_idle()
+
+    def _arm_idle(self):
+        if self.idle:
+            self.idle.cancel()
+        self.idle = threading.Timer(IDLE_STOP, self.drop)
+        self.idle.daemon = True
+        self.idle.start()
 
     def drop(self):
-        if self.session:
-            self.session.close()
-        self.session = None
+        with self.lock:
+            if self.session:
+                self.session.close()
+            self.session = None
 
     def ask(self, question):
+        with self.lock:
+            return self._ask(question)
+
+    def _ask(self, question):
+        started, cold = time.monotonic(), self.session is None
         store = pii.load()  # no store means nothing can be redacted, so nothing is sent
-        stamp = vault_stamp()
-        if stamp != self.stamp:
-            self.sources = {}
-            build_mirror(VAULT, MIRROR, store, self.sources)
-            self.stamp = stamp
-        notes, shown, prompt = build_prompt(question, store)
+        if self.config.get("use_notes", True):
+            stamp = vault_stamp()
+            if stamp != self.stamp:
+                self.sources = {}
+                build_mirror(VAULT, MIRROR, store, self.sources)
+                self.stamp = stamp
+            notes, shown, prompt = build_prompt(question, store)
+        else:
+            notes, shown, prompt = {}, [], plain_prompt(question, store)
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
             self.warm()
             try:
@@ -296,7 +416,7 @@ class Brain:
                 self.drop()
                 if attempt == 2:
                     raise
-        again = follow_up(answer, pii.redact(question, store), notes, shown)
+        again = notes and follow_up(answer, pii.redact(question, store), notes, shown)
         if again:
             try:
                 answer = self.session.turn(again)
@@ -304,27 +424,48 @@ class Brain:
                 self.drop()  # the first answer still stands
         if self.session and self.session.turns >= TURNS_PER_SESSION:
             self.drop()
-        files = named_files(answer, self.sources)
+        with contextlib.suppress(OSError), open(TIMINGS, "a") as f:  # numbers only, never question or answer text
+            f.write(f"{time.strftime('%F %T')} {self.config['backend']} {'cold' if cold else 'warm'} "
+                    f"{time.monotonic() - started:.1f}s notes={len(shown)} follow_up={bool(again)} attempts={attempt}\n")
+        files = named_files(answer, self.sources) if notes else []
         answer, used, missing = fill_reply(answer, store)
         return {"answer": answer, "filled": used, "missing": missing, "files": files}
 
 
 def serve():
+    """One JSON message per stdin line: {"config": {...}}, {"warm": true}, {"sleep": true} (no reply),
+    or {"question": "..."} (one reply line)."""
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run the cleanup below
     brain = Brain()
     try:
-        with contextlib.suppress(Exception):
-            brain.warm()  # start agy before the first question arrives; a failure here retries on asking
-        for line in sys.stdin:  # EOF (the app quit) ends the loop
+        for line in sys.stdin:  # EOF (the app quit or turned off) ends the loop
             try:
-                reply = brain.ask(json.loads(line)["question"])
-                if brain.session is None:
-                    brain.warm()  # the next question should not wait for a cold start either
+                msg = json.loads(line)
+                if "config" in msg:
+                    brain.configure(msg["config"])
+                elif msg.get("warm"):
+                    brain.warm()
+                elif msg.get("sleep"):
+                    brain.drop()
+                elif "question" in msg:
+                    print(json.dumps(brain.ask(msg["question"])), flush=True)
             except Exception as e:
-                reply = {"error": f"{type(e).__name__}: {e}"}
-            print(json.dumps(reply), flush=True)
+                if "question" in line:
+                    print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()
+
+
+def status():
+    """What Setup shows: which backends are installed and signed in. No secrets read or printed."""
+    out = {"agy": {"installed": os.path.exists(AGY)}, "claude": {"installed": bool(shutil.which("claude"))},
+           "gemini-api": {"installed": True}, "vault": VAULT, "vault_exists": os.path.isdir(VAULT),
+           "details_file": os.path.exists(pii.STORE)}
+    try:
+        out["agy"]["signed_in"] = bool(proxy_rules())
+    except Exception:
+        out["agy"]["signed_in"] = False
+    return out
 
 
 def check():
@@ -400,6 +541,8 @@ if __name__ == "__main__":
         sys.exit(0 if check() else 1)
     elif cmd == "serve":
         serve()
+    elif cmd == "status":
+        print(json.dumps(status()))
     elif cmd == "ask":
         brain = Brain()
         try:
