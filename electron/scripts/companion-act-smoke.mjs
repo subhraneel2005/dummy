@@ -333,6 +333,19 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("an approved submission is reported as sent even if the form hides its submit event", r.skipped.length === 0 && r.done.length === 1, JSON.stringify(r));
   }
 
+  // ...nor when the page moved the form into a shadow root while the user was asked
+  {
+    const w = await standIn("true");
+    let buttonRef = 0;
+    fakeHooks.beforeResume = async () => { await browser.callRef(buttonRef, "function () { const h = document.createElement('div'); document.body.appendChild(h); h.attachShadow({ mode: 'open' }).appendChild(this.form); }"); };
+    const r = await act(`click it at ${url}pointer`, { request: async (msg) => {
+      buttonRef = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref: buttonRef }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.beforeResume = undefined;
+    check("a held submission is reported as sent when the form moved into a shadow root", r.skipped.length === 0 && r.done.length === 1, JSON.stringify(r));
+  }
+
   // the held submission is not sent if its button is no longer a valid submitter (never without the submitter), and
   // not if Sleep came while it waited
   for (const [what, setup] of [

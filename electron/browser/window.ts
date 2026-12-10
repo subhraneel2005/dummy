@@ -572,10 +572,11 @@ export function resumeBlockedSubmit(
       if ((${DEST_JS})(f, s) !== b.dest) return "invalid";
       let fired = false;
       const on = (e) => { if (e.target === f) fired = true; };
-      document.addEventListener("submit", on, true); // the document sees it first: a form's own listener cannot hide it
+      const root = f.getRootNode(); // the document, or the shadow root the page moved the form into: seen before the form's own listeners
+      root.addEventListener("submit", on, true);
       try {
         if (s) f.requestSubmit(s); else f.requestSubmit();
-      } catch (e) { return "invalid"; } finally { document.removeEventListener("submit", on, true); }
+      } catch (e) { return "invalid"; } finally { root.removeEventListener("submit", on, true); }
       return fired ? "submitted" : "refused";
     })()`)
     // a submission that navigates: later steps must not run on the outgoing page
