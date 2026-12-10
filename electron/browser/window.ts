@@ -572,10 +572,10 @@ export function resumeBlockedSubmit(
       if ((${DEST_JS})(f, s) !== b.dest) return "invalid";
       let fired = false;
       const on = (e) => { if (e.target === f) fired = true; };
-      const root = f.getRootNode(); // the document, or the shadow root the page moved the form into: seen before the form's own listeners
+      const root = Node.prototype.getRootNode.call(f); // the document, or the shadow root the page moved the form into: seen before the form's own listeners
       root.addEventListener("submit", on, true);
       try {
-        if (s) f.requestSubmit(s); else f.requestSubmit();
+        if (s) HTMLFormElement.prototype.requestSubmit.call(f, s); else HTMLFormElement.prototype.requestSubmit.call(f); // built-ins, not f.x: a field named like one shadows it
       } catch (e) { return "invalid"; } finally { root.removeEventListener("submit", on, true); }
       return fired ? "submitted" : "refused";
     })()`)

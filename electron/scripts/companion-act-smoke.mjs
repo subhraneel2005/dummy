@@ -50,7 +50,7 @@ const NOGUARD_FORM = POINTER_FORM.replace("<form ", "<script>document.addEventLi
 const SLEEP_FORM = POINTER_FORM.replace("onmousedown=\"this.type = 'submit'\"", "onmousedown=\"var x = new XMLHttpRequest(); x.open('GET', '/sleep', false); x.send(); this.type = 'submit'\""); // Sleep arrives during the click
 const DEST_FORM = POINTER_FORM.replace('<form ', '<form action="/a" ').replace('id="go"', 'id="go" formaction="/a"');
 const FORMACT_FORM = POINTER_FORM.replace('<form ', '<form id="the" action="/a" '); // only the FORM's action changes (the button has no formaction)
-const STOP_FORM = POINTER_FORM.replace('<form ', '<form id="the" ').replace("</form>", "</form><script>document.getElementById('the').addEventListener('submit', (e) => e.stopImmediatePropagation(), true);</script>"); // a form listener that hides the event from later ones
+const STOP_FORM = POINTER_FORM.replace('<form ', '<form id="the" ').replace('<input id="name">', '<input id="name"><input name="getRootNode"><input name="requestSubmit">').replace("</form>", "</form><script>document.getElementById('the').addEventListener('submit', (e) => e.stopImmediatePropagation(), true);</script>"); // a form listener that hides the event from later ones
 const VALID_FORM = POINTER_FORM.replace('<input id="name">', '<input id="name" required value="x">'); // browser validation can stop a submission
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03", bio: "b".repeat(2500) }; // fake
 
