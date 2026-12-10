@@ -478,11 +478,12 @@ export function takeScreenshot(): Promise<Buffer> {
 }
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
-export function clickRef(ref: number): Promise<PageInfo> {
+export function clickRef(ref: number, abort?: () => boolean): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
     const box = await session.scrollIntoView(refs.resolve(ref))
+    if (abort?.()) throw new Error("aborted") // cancelled while scrolling: nothing is clicked
     await session.clickAt(box)
     // A click often navigates, but usually does not. Wait only if it does.
     await settleAfterAction(session, before)
@@ -491,11 +492,11 @@ export function clickRef(ref: number): Promise<PageInfo> {
 }
 
 /** Focuses a snapshot ref and types into it, optionally submitting with Enter. */
-export function typeRef(ref: number, text: string, submit = false): Promise<PageInfo> {
+export function typeRef(ref: number, text: string, submit = false, abort?: () => boolean): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
-    await session.typeText(refs.resolve(ref), text, submit)
+    await session.typeText(refs.resolve(ref), text, submit, abort)
     // Submitting usually navigates; typing without submit never does.
     if (submit) await settleAfterAction(session, before)
     return requirePage()

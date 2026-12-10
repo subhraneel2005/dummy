@@ -165,7 +165,8 @@ export const fakeSent: object[] = [];
 export const fakeStats = { starts: 0, closes: 0 };
 // test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
 // before each browser effect, so a test can put a Sleep at exactly those moments
-export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown } = {};
+export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown;
+  duringHelper?: () => void } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
@@ -299,6 +300,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
   const gen = actGen; // an abort (Sleep, Quit) changes it: nothing more is done after that
   const gone = () => gen !== actGen;
+  // handed to the browser helpers, which call it right after their own waits (scrolling, focusing), before any effect
+  const abortCheck = () => {
+    fakeHooks.duringHelper?.();
+    return gone();
+  };
   let hidden = false; // the mascot is hidden while it acts on the screen; always shown again at the end
   const describe = (step: Step) => {
     if (step.do === "fill") return `Fill “${label(step.ref)}” with “${step.value}”`;
@@ -381,7 +387,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           stop = true;
           break;
         }
-        const card = describe(step) + (risky(step) ? "\n⚠ This may submit or send." : "");
+        let card = describe(step) + (risky(step) ? "\n⚠ This may submit or send." : "");
         if (onPage && step.do === "fill") {
           try {
             const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
@@ -398,7 +404,22 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           skipped.push(`${card}: nothing was clicked first, so it could land in the wrong window`);
           continue;
         }
-        if (!all || risky(step)) {
+        // a button's type can change while the plan runs (an earlier fill may turn it into a submit): ask the page
+        // again for every click; if it cannot say, treat the click as a submit
+        const submitNow = async () => {
+          try {
+            return Boolean(await browser.callRef<boolean>(step.ref!, SUBMIT_CHECK));
+          } catch {
+            return true;
+          }
+        };
+        if (onPage && step.do === "click") {
+          if (await submitNow()) submitRefs.add(step.ref!);
+          else submitRefs.delete(step.ref!);
+        }
+        const askedAsRisky = risky(step);
+        if (askedAsRisky) card = describe(step) + "\n⚠ This may submit or send."; // the live check may have just found it
+        if (!all || askedAsRisky) {
           if (hidden) ctx.mascot()?.showInactive();
           hidden = false;
           const t = Date.now();
@@ -431,8 +452,20 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               stop = true;
               break;
             }
+            if (step.do === "click" && !askedAsRisky && (await submitNow())) {
+              // it became a submit control after the card (or while an earlier fill ran): confirm it as one
+              submitRefs.add(step.ref!);
+              const t = Date.now();
+              const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
+              waited += Date.now() - t;
+              if (d === "no" || gone()) {
+                skipped.push(`${describe(step)} (not approved; stopped here)`);
+                stop = true;
+                break;
+              }
+            }
             if (step.do === "click") {
-              await browser.clickRef(step.ref!);
+              await browser.clickRef(step.ref!, abortCheck);
               // a click can change the page (Next, a menu): the later refs must still be the fields the plan meant
               const rest = steps.slice(steps.indexOf(step) + 1).filter((s) => s.ref !== undefined);
               if (rest.length) {
@@ -451,13 +484,18 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                 stop = true;
                 break;
               }
-              if (r === "type") await browser.typeRef(step.ref!, step.value!);
+              if (r === "type") await browser.typeRef(step.ref!, step.value!, false, abortCheck);
               else if (r) {
                 skipped.push(`“${label(step.ref)}”: ${r}`);
                 continue;
               }
             }
           } catch (e) { // a page-side error is a skipped field, not a filled one
+            if (gone()) { // the helper stopped because Sleep came during its own wait
+              skipped.push("Stopped: Clawd went to sleep.");
+              stop = true;
+              break;
+            }
             skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
             continue;
           }

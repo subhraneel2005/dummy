@@ -716,7 +716,14 @@ micBtn.addEventListener("click", async () => {
     input.value = heard;
     form.requestSubmit();
   };
-  rec.start();
+  try {
+    rec.start();
+  } catch {
+    clearTimeout(stopTimer); // nothing recorded: put everything back and let the microphone go
+    stream.getTracks().forEach((t) => t.stop());
+    if (recorder === rec) recorder = null;
+    return say("Could not start recording.", "error");
+  }
   micBtn.classList.add("live");
   micBtn.querySelector("span").textContent = "Stop";
   Mascot.set(art, "listen");

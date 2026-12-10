@@ -440,9 +440,11 @@ export class CdpSession {
   }
 
   /** Focuses a node and types into it, then optionally presses Enter. */
-  async typeText(backendNodeId: number, text: string, submit = false): Promise<void> {
+  async typeText(backendNodeId: number, text: string, submit = false, abort?: () => boolean): Promise<void> {
     await this.scrollIntoView(backendNodeId)
     await this.#send(DOM_DOMAIN, "focus", { backendNodeId })
+    // the caller can cancel (the companion going to sleep): check after the waits above, before any text goes in
+    if (abort?.()) throw new Error("aborted")
 
     for (let i = 0; i < text.length; i += TYPE_CHUNK) {
       await this.#send(INPUT_DOMAIN, "insertText", { text: text.slice(i, i + TYPE_CHUNK) })

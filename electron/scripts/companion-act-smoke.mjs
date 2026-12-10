@@ -29,8 +29,13 @@ const FORM = `<!doctype html><title>Test form</title>
 const CONTINUE_FORM = `<!doctype html><title>Continue form</title>
 <form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
   <label>Full name <input id="name"></label>
-  <button>Continue</button>
+  <button>Proceed</button>
 </form>`; // a submit button whose label does not look like one
+const DYNAMIC_FORM = `<!doctype html><title>Dynamic form</title>
+<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
+  <label>Full name <input id="name" oninput="document.getElementById('go').type = 'submit'"></label>
+  <button id="go" type="button">Proceed</button>
+</form>`; // typing in the field turns the harmless button into a submit button
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03" }; // fake
 
 const failures = [];
@@ -40,7 +45,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -117,15 +122,15 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   const cardsOf = (w) => w.webContents.executeJavaScript("window.cards");
   const { fakeSent, fakeStats, fakeHooks, closePageWindow, abortAct, setScreenMode, screenModeOn, secretField } = await import("../dist/companion-act.js");
 
-  // a form's submit button called "Continue": after Approve all it still gets its own card (checked in the page)
+  // a form's submit button called "Proceed": after Approve all it still gets its own card (checked in the page)
   {
-    const w = await standIn('!text.includes("Continue")');
+    const w = await standIn('!text.includes("Proceed")');
     const r = await act(`fill my name at ${url}continue`, { request: async (msg) => {
       const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
-      return planVia(JSON.stringify({ say: "ok", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Continue", "button") }] }), msg.page);
+      return planVia(JSON.stringify({ say: "ok", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Proceed", "button") }] }), msg.page);
     }, mascot: () => w });
     const c = await cardsOf(w);
-    check("submit button without a submit label asks separately", c.length === 2 && c[1].includes("Continue") && c[0].includes("asks again"), JSON.stringify(c));
+    check("submit button without a submit label asks separately", c.length === 2 && c[1].includes("Proceed") && c[0].includes("asks again"), JSON.stringify(c));
     check("...and denying it did not submit", browser.pageInfo().title === "Continue form" && r.done.length === 1, JSON.stringify([browser.pageInfo().title, r]));
   }
 
@@ -182,6 +187,50 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   // labels that mean a secret code, in the browser's field check
   check("secretField: code and card labels", ["Enter your security code", "One time code", "TOTP", "2FA code", "CSC", "Verification code", "OTP"]
     .every((hint) => secretField({ type: "text", hint })) && !secretField({ type: "text", hint: "Full name" }) && !secretField({ type: "text", hint: "Pin code" }));
+
+  // a button that BECOMES a submit control while the plan runs (typing flips its type): checked again before the click
+  {
+    const w = await standIn('!text.includes("Proceed")');
+    const r = await act(`fill my name at ${url}dynamic`, { request: async (msg) => {
+      const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
+      return planVia(JSON.stringify({ say: "ok", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Proceed", "button") }] }), msg.page);
+    }, mascot: () => w });
+    const c = await cardsOf(w);
+    check("a button that turns into a submit mid-plan asks before the click", c.length === 2 && !c[0].includes("asks again") && c[1].includes("Proceed") && c[1].includes("⚠"), JSON.stringify(c));
+    check("...and denying it did not submit", browser.pageInfo().title === "Dynamic form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([browser.pageInfo().title, r]));
+  }
+
+  // the button turns into a submit control DURING the approval wait (after the card, before the click): asked again
+  {
+    const w = await standIn('!text.includes("\\u26a0")'); // the first, plain card is approved; the warning card is denied (an escape: the stand-in page has no charset)
+    fakeHooks.beforePageEffect = async (step) => { if (step.do === "click") await browser.callRef(step.ref, "function () { this.type = 'submit' }"); };
+    const r = await act(`click it at ${url}dynamic`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.beforePageEffect = undefined;
+    const c = await cardsOf(w);
+    check("a button that becomes a submit during the approval wait asks again", c.length === 2 && !c[0].includes("⚠") && c[1].includes("⚠"), JSON.stringify(c));
+    check("...and denying it did not submit", browser.pageInfo().title === "Dynamic form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([browser.pageInfo().title, r]));
+  }
+
+  // Sleep during the browser helpers' own waits (scrolling, focusing): the typing or the click is never dispatched
+  for (const [n, what] of [[1, "typing"], [2, "the click"]]) {
+    const w = await standIn("true");
+    let calls = 0;
+    fakeHooks.duringHelper = () => { if (++calls === n) abortAct(); }; // runs right after a helper's waits, before its effect
+    const r = await act(`fill my name at ${url}continue`, { request: async (msg) => {
+      const ref = (nm, role) => msg.page.fields.find((f) => f.name.includes(nm) && (!role || f.role === role))?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Proceed", "button") }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.duringHelper = undefined;
+    const snap = await browser.snapshotPage({ includeOffscreen: true });
+    const name = await browser.callRef(snap.nodes.find((x) => x.name.includes("Full name")).ref, "function () { return this.value }");
+    const ok = n === 1 ? name === "" : name === "Test Person";
+    check(`sleep during the helper wait stops ${what}`, ok && browser.pageInfo().title === "Continue form" && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify([name, browser.pageInfo().title, r]));
+  }
+
+  await closePageWindow(); // the scenarios below act on the screen, not on a page
 
   // Sleep (abortAct) during an approved run: nothing more is done
   {
