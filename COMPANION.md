@@ -117,9 +117,14 @@ the app's window is not there yet, the rest of that plan is dropped and Clawd lo
 presses Return (its own card: it may submit) and clicks Play, up to 8 looks in all. Each look is told what was already
 done so it does not repeat it. It works through what is visible, so an app that needs a login or a dialog stops there.
 
-**Permission mode** (the selector under the chat input): *Ask for each step* (a card per step), *Approve the plan*
-(default: one overview card, then Approve all or step by step) or *Auto* (no overview, steps run). No mode removes the
-card of a risky step (submit, Return, Send-like labels) or of an app launch.
+**Permission mode** (the selector under the chat input):
+- *Ask for each step*: a card per step.
+- *Approve the plan* (default): one overview card, then Approve all or step by step. Opening an app still asks.
+- *Auto*: no overview and no cards for filling, clicking, scrolling, opening apps or "Next"/"Back". **Only a submission asks**:
+  a submit button (checked in the page), a label such as Submit/Send/Pay/Confirm, a Return outside a search box, or typed text
+  with a newline. Return in a field whose label says search/find just starts the search.
+A request can run on over several pages or screens by itself ("fill the form and submit it"): each look plans what it can
+and says whether more follows (up to 8 looks); the submit is planned last and is the one card you answer.
 
 Put a full address in the request ("fill the form at https://…"; a bare "example.com" is not recognised) to use
 **Clawd's browser** instead: a window of its

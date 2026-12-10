@@ -49,6 +49,8 @@ const POINTER_FORM = `<!doctype html><title>Pointer form</title>
 const NOGUARD_FORM = POINTER_FORM.replace("<form ", "<script>document.addEventListener = function () { throw new Error('no listeners'); };</script><form "); // the submit guard cannot be installed
 const SLEEP_FORM = POINTER_FORM.replace("onmousedown=\"this.type = 'submit'\"", "onmousedown=\"var x = new XMLHttpRequest(); x.open('GET', '/sleep', false); x.send(); this.type = 'submit'\""); // Sleep arrives during the click
 const DEST_FORM = POINTER_FORM.replace('<form ', '<form action="/a" ').replace('id="go"', 'id="go" formaction="/a"');
+const WIZ1 = `<!doctype html><title>Wizard 1</title><label>Full name <input id="name"></label><label>Nickname <input id="nick"></label><button type="button" onclick="location = '/wiz2'">Next</button>`;
+const WIZ2 = `<!doctype html><title>Wizard 2</title><form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'"><label>Email <input id="em"></label><button>Submit</button></form>`;
 const FORMACT_FORM = POINTER_FORM.replace('<form ', '<form id="the" action="/a" '); // only the FORM's action changes (the button has no formaction)
 const STOP_FORM = POINTER_FORM.replace('<form ', '<form id="the" ').replace('<input id="name">', '<input id="name"><input name="getRootNode"><input name="requestSubmit">').replace("</form>", "</form><script>document.getElementById('the').addEventListener('submit', (e) => e.stopImmediatePropagation(), true);</script>"); // a form listener that hides the event from later ones
 const VALID_FORM = POINTER_FORM.replace('<input id="name">', '<input id="name" required value="x">'); // browser validation can stop a submission
@@ -61,7 +63,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : q.url === "/formact" ? FORMACT_FORM : q.url === "/stop" ? STOP_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : q.url === "/wiz1" ? WIZ1 : q.url === "/wiz2" ? WIZ2 : q.url === "/formact" ? FORMACT_FORM : q.url === "/stop" ? STOP_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -395,9 +397,9 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check(`a held submission is not sent when ${what}`, browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.length === 1, JSON.stringify([browser.pageInfo().title, r]));
   }
 
-  // "open Spotify and play ...": three looks. The launch always has its own card, even in Auto; typing + Return is
-  // one search; nothing is opened when the launch card is denied
-  for (const [mode, rule, wantLaunched] of [["auto", "true", 1], ["auto", "!text.includes('Open the app')", 0]]) {
+  // "open Spotify and play ...": three looks. Auto asks nothing for it; in the plan mode the launch has its own card
+  // (even after Approve all), and nothing is opened when it is denied
+  for (const [mode, rule, wantLaunched] of [["auto", "true", 1], ["plan", "!text.includes('Open the app')", 0]]) {
     const { setPermission, fakeLaunched } = await import("../dist/companion-act.js");
     setPermission(mode);
     fakeLaunched.length = 0; fakeSent.length = 0;
@@ -425,12 +427,48 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     setPermission("plan");
     if (wantLaunched) {
       check("open an app and play: three looks, launched once, the blind step dropped", seen.length === 3 && fakeLaunched.join() === "spotify_spotify.desktop" && r.done.length >= 3, JSON.stringify({ seen, fakeLaunched, r }));
-      check("...the launch and the Return each had a card, nothing else", cards.length === 2 && cards[0].includes("Open the app “Spotify”") && cards[1].includes("Return"), JSON.stringify(cards));
+      check("...Auto asked nothing: not for the launch, and Return in a search box starts a search", cards.length === 0, JSON.stringify(cards));
       check("...later looks know what was already done", seen[1]?.includes("Open the app “Spotify”") && seen[2]?.some((d) => d.includes("Return")), JSON.stringify(seen));
       check("...the clicks and typing reached the screen helper after the launch", JSON.stringify(fakeSent.map((m) => Object.keys(m)[0])) === JSON.stringify(["click", "type", "key", "click"]), JSON.stringify(fakeSent));
     } else {
       check("a denied launch opens nothing and stops", fakeLaunched.length === 0 && seen.length === 1 && fakeSent.length === 0, JSON.stringify({ seen, fakeLaunched, fakeSent, r }));
     }
+  }
+
+  // Auto on the screen: Return outside a search box may submit (asks), "Next" only moves on (does not ask)
+  for (const [what, acts, wantCards] of [
+    ["Return after a non-search field asks", [{ do: "click", x: 500, y: 100, what: "Full name" }, { do: "type", text: "x" }, { do: "key", name: "Return" }], 1],
+    ["a Next button does not ask", [{ do: "click", x: 500, y: 100, what: "Next" }], 0],
+    ["a Submit button asks", [{ do: "click", x: 500, y: 100, what: "Submit" }], 1],
+  ]) {
+    const { setPermission } = await import("../dist/companion-act.js");
+    setPermission("auto");
+    const w3 = await standIn("false");
+    registerAct(() => w3);
+    await closePageWindow();
+    await act("do it on the screen", { request: async () => planVia(JSON.stringify({ say: "x", more: false, actions: acts }), undefined), mascot: () => w3 });
+    const cards = await cardsOf(w3);
+    setPermission("plan");
+    check(`Auto: ${what}`, cards.length === wantCards, JSON.stringify(cards));
+  }
+
+  // a form over two pages in Auto: the fills and "Next" ask nothing, the second page is planned from a new look, and
+  // only the final Submit asks (denied here, so nothing is sent)
+  {
+    const { setPermission } = await import("../dist/companion-act.js");
+    setPermission("auto");
+    const w4 = await standIn("false");
+    let looks = 0;
+    const r = await act(`fill the form at ${url}wiz1 and submit it`, { request: async (msg) => {
+      looks++;
+      const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
+      const acts = looks === 1 ? { more: true, actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Next", "button") }, { do: "fill", ref: ref("Nickname"), value: "{{name.full}}" }] }
+        : { more: false, actions: [{ do: "fill", ref: ref("Email"), value: "{{name.full}}" }, { do: "click", ref: ref("Submit", "button") }] };
+      return planVia(JSON.stringify({ say: "x", ...acts }), msg.page);
+    }, mascot: () => w4 });
+    const cards = await cardsOf(w4);
+    setPermission("plan");
+    check("Auto, two-page form: two looks, only the final Submit asked", looks === 2 && cards.length === 1 && cards[0].includes("Submit") && browser.pageInfo().title === "Wizard 2" && r.done.length === 3, JSON.stringify({ looks, cards, title: browser.pageInfo().title, r }));
   }
 
   // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in

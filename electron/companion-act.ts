@@ -338,9 +338,16 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
   // submit control (checked in the page, not by its label), a click whose label says so, Return or Enter, and typed
   // text that contains a newline (which presses Return).
   const submitRefs = new Set<number>();
-  const risky = (step: Step) =>
-    (step.do === "click" && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
-    (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "")) ||
+  // Auto: "Next" and "Back" only move through a form, they are not the submission
+  const navOnly = (step: Step) => mode === "auto" && step.do === "click" && /^(next( step| page)?|back|previous)$/i.test((onPage ? label(step.ref) : step.what ?? "").trim());
+  // Return in a search box starts a search; anywhere else it may submit
+  const searchReturn = (step: Step, steps: Step[]) => {
+    const i = steps.indexOf(step);
+    return step.do === "key" && !onPage && steps[i - 1]?.do === "type" && steps[i - 2]?.do === "click" && /search|find|look ?up|query|filter/i.test(steps[i - 2]?.what ?? "");
+  };
+  const risky = (step: Step, all: Step[] = []) =>
+    (step.do === "click" && !navOnly(step) && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
+    (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "") && !searchReturn(step, all)) ||
     (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
   // handed to the browser helpers, which call it right after their own waits (scrolling, focusing), before any effect
   const abortCheck = (at: string) => {
@@ -365,7 +372,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     log("done", { total: secs(t0), waiting_for_you: (waited / 1000).toFixed(1), done: done.length, skipped: skipped.length, ...extra });
 
   try {
-    for (let pass = 0; pass < (onPage ? 1 : MAX_PASSES); pass++) {
+    for (let pass = 0; pass < MAX_PASSES; pass++) { // a page can take several looks too: a form that goes on after "Next"
       // ---- look and plan ----
       let plan: Plan;
       let t = Date.now();
@@ -376,7 +383,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         if (gone()) break; // Sleep while the page was read: nothing is sent to the brain
         nodeOf = new Map(fields.map((f) => [f.ref, browser.refNode(f.ref)])); // the nodes the plan will be about
         t = Date.now();
-        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields } })) as Plan;
+        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: done.map((d) => d.split("\n")[0]!) })) as Plan;
       } else {
         let image: string;
         try {
@@ -413,7 +420,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
       // ---- one card for the whole pass (unless "Approve all" was given earlier) ----
       if (!all && mode !== "manual" && steps.length > 1) {
         const t = Date.now();
-        const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : s.do === "launch" ? "  (asks again)" : ""}`).join("\n");
+        const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s, steps) ? "  ⚠ may submit or send (asks again)" : s.do === "launch" ? "  (asks again)" : ""}`).join("\n");
         const head = (plan.say ? plan.say + "\n\n" : "") +
           (pass ? `More of the form (part ${pass + 1}). This look sent a new screenshot, which shows what was typed so far.\n` : "");
         const d = await approve(ctx.mascot(), head + list, true);
@@ -434,7 +441,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           stop = true;
           break;
         }
-        let card = describe(step) + (risky(step) ? "\n⚠ This may submit or send." : "");
+        let card = describe(step) + (risky(step, steps) ? "\n⚠ This may submit or send." : "");
         if (onPage && step.do === "fill") {
           try {
             const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
@@ -464,9 +471,9 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           if (await submitNow()) submitRefs.add(step.ref!);
           else submitRefs.delete(step.ref!);
         }
-        const askedAsRisky = risky(step);
+        const askedAsRisky = risky(step, steps);
         if (askedAsRisky) card = describe(step) + "\n⚠ This may submit or send."; // the live check may have just found it
-        if (!all || askedAsRisky || step.do === "launch") { // opening an app is never covered by "Approve all" or Auto
+        if (!all || askedAsRisky || (step.do === "launch" && mode !== "auto")) { // Approve all does not cover opening an app; Auto does
           if (hidden) ctx.mascot()?.showInactive();
           hidden = false;
           const t = Date.now();
@@ -505,7 +512,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               // that has become a submit control then gets its own card, even after "Approve all"
               // a click already approved as a submit has no check; a plain click is checked after the scroll and guarded
               // against submitting during the click itself (see clickRef)
-              const verify = askedAsRisky ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
+              const verify = askedAsRisky || navOnly(step) ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
                 await fakeHooks.afterScroll?.(run); // test-only: the page changes while the element is scrolled into view
                 try {
                   return !(await run<boolean>(SUBMIT_CHECK));
@@ -563,6 +570,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                 const snap = await browser.snapshotPage({ includeOffscreen: true });
                 const names = new Map(snap.nodes.map((n) => [n.ref, n.name.slice(0, 120)]));
                 if (rest.some((s) => names.get(s.ref!) !== label(s.ref) || browser.refNode(s.ref!) !== nodeOf.get(s.ref!))) {
+                  if (onPage && plan.more && pass + 1 < MAX_PASSES) break; // the form goes on: look at the new page and plan again
                   skipped.push("The page changed after that click, so the remaining steps were not run (ask again for the rest).");
                   stop = true;
                   break;
@@ -640,7 +648,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
       }
       if (hidden) ctx.mascot()?.showInactive();
       hidden = false;
-      if (stop || onPage || !plan.more) break;
+      if (stop || !plan.more) break;
     }
   } finally {
     if (hidden) {

@@ -784,7 +784,12 @@ def act_prompt(request, store, page=None, done=(), background=(), apps=()):
                  'point down (negative amount scrolls up)'
                  + (', {"do": "launch", "app": "<an app name from the installed list below>"} to open a desktop '
                     'application' if apps else ''))
-    screen_rules = "" if page else (
+    page_rules = ("The request may take several pages or parts (a form that continues after Next or Continue): plan "
+                  "everything you can on this page in this reply, and set \"more\": true if the last step you plan "
+                  "moves to a new page or section that still needs work, \"more\": false when the request is complete. "
+                  "If the request asks to submit or send, make that click the very last step, after every field. "
+                  + ("Already done earlier (do not repeat these): " + "; ".join(done[:60]) + ". " if done else "") if page else "")
+    screen_rules = page_rules if page else (
         "Plan everything you can do with what is visible in this one reply: for a field you have a value for, a click "
         "on it and then a type step; skip fields you have no value for (list them in say). The request may need several "
         "steps over several screens (open an app, search, press play): you get a new screenshot after this reply, so "
