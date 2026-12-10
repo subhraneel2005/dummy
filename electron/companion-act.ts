@@ -163,11 +163,14 @@ const SUBMIT_CHECK = `function () {
 const FAKE_SCREEN = process.env.COMPANION_FAKE_SCREEN === "1";
 export const fakeSent: object[] = [];
 export const fakeStats = { starts: 0, closes: 0 };
-export const fakeHooks: { onSend?: (msg: object) => void } = {};
+// test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
+// before each browser effect, so a test can put a Sleep at exactly those moments
+export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
     fakeStats.starts++;
+    fakeHooks.onStart?.();
     return { ready: new Promise<{ ok?: true; ready?: true; error?: string }>((r) => setTimeout(() => r({ ready: true }), 60)), // like GNOME's dialog: not instant
       send: async (msg: object) => (fakeHooks.onSend?.(msg), fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }),
       close: () => { fakeStats.closes++; onExit?.(); } };
@@ -422,6 +425,12 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                 continue;
               }
             }
+            await fakeHooks.beforePageEffect?.(step);
+            if (gone()) { // Sleep while the page was being asked: no effect after that
+              skipped.push("Stopped: Clawd went to sleep.");
+              stop = true;
+              break;
+            }
             if (step.do === "click") {
               await browser.clickRef(step.ref!);
               // a click can change the page (Next, a menu): the later refs must still be the fields the plan meant
@@ -437,6 +446,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               }
             } else {
               const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
+              if (r === "type" && gone()) { // Sleep between clearing the field and typing into it
+                skipped.push("Stopped: Clawd went to sleep.");
+                stop = true;
+                break;
+              }
               if (r === "type") await browser.typeRef(step.ref!, step.value!);
               else if (r) {
                 skipped.push(`“${label(step.ref)}”: ${r}`);
@@ -457,6 +471,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
             ctx.mascot()?.hide();
             hidden = true;
             await wait(300);
+          }
+          if (gone()) { // Sleep while the helper started or the mascot was hiding: nothing is sent
+            skipped.push("Stopped: Clawd went to sleep.");
+            stop = true;
+            break;
           }
           const msg = step.do === "click" ? { click: [step.x, step.y] } : step.do === "type" ? { type: step.text }
             : step.do === "scroll" ? { scroll: [step.x, step.y, step.amount ?? 5] } : { key: step.name };

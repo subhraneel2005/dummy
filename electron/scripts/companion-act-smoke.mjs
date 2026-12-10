@@ -195,6 +195,33 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("sleep stops an approved plan", fakeSent.length === 2 && r.skipped.some((s) => s.includes("went to sleep")), JSON.stringify({ sent: fakeSent.length, r }));
   }
 
+  // Sleep while the screen helper is still starting (and the mascot hiding): nothing is sent afterwards
+  {
+    fakeSent.length = 0;
+    const w = await standIn("true");
+    fakeHooks.onStart = () => abortAct(); // the helper is created, then Sleep comes before its first effect
+    const raw = JSON.stringify({ say: "x", actions: [{ do: "click", x: 400, y: 300, what: "Email" }, { do: "type", text: "a" }] });
+    const r = await act("fill", { request: async () => planVia(raw), mascot: () => w });
+    fakeHooks.onStart = undefined;
+    check("sleep during the helper start sends nothing", fakeSent.length === 0 && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify({ n: fakeSent.length, r }));
+  }
+
+  // Sleep while a browser fill is in flight: that field and the later ones stay empty
+  {
+    const w = await standIn("true");
+    let n = 0;
+    fakeHooks.beforePageEffect = () => { if (++n === 2) abortAct(); }; // just before the second fill is applied
+    const r = await act(`fill my details at ${url}`, { request: async (msg) => {
+      const ref = (name) => msg.page.fields.find((f) => f.name.includes(name))?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" },
+        { do: "fill", ref: ref("Country"), value: "{{address.country}}" }, { do: "fill", ref: ref("Date of birth"), value: "{{dob}}" }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.beforePageEffect = undefined;
+    const snap = await browser.snapshotPage({ includeOffscreen: true });
+    const val = (name) => browser.callRef(snap.nodes.find((x) => x.name.includes(name)).ref, "function () { return this.value }");
+    check("sleep during a browser fill stops the later fields", (await val("Full name")) === "Test Person" && (await val("Country")) === "" && (await val("Date of birth")) === "" && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify(r));
+  }
+
   // Control mode: two quick "on" requests share one start; "off" while starting closes the helper
   {
     fakeStats.starts = fakeStats.closes = 0;
