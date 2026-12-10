@@ -478,8 +478,11 @@ export function takeScreenshot(): Promise<Buffer> {
 }
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
+// where a submission goes: the submitter's own formaction/formmethod only if the attribute is present (the property
+// is never empty: it falls back to the document URL), else the form's
+const DEST_JS = `(f, s) => (s && s.hasAttribute("formaction") ? s.formAction : f.action) + " " + (s && s.hasAttribute("formmethod") ? s.formMethod : f.method)`
 const SUBMIT_GUARD_ON = `(() => {
-  const dest = (f, s) => (s && s.formAction || f.action) + " " + (s && s.formMethod || f.method);
+  const dest = ${DEST_JS};
   const g = { blocked: false, pending: null, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; g.pending = { form: e.target, submitter: e.submitter, dest: dest(e.target, e.submitter) }; } };
   window.__clawdSubmitGuard = g;
   document.addEventListener("submit", g.fn, true);
@@ -566,13 +569,13 @@ export function resumeBlockedSubmit(
       delete window.__clawdBlockedSubmit;
       if (!b || !${send ? "true" : "false"}) return "discarded";
       const f = b.form, s = b.submitter;
-      if ((s && s.formAction || f.action) + " " + (s && s.formMethod || f.method) !== b.dest) return "invalid";
+      if ((${DEST_JS})(f, s) !== b.dest) return "invalid";
       let fired = false;
-      const on = () => { fired = true; };
-      f.addEventListener("submit", on, true);
+      const on = (e) => { if (e.target === f) fired = true; };
+      document.addEventListener("submit", on, true); // the document sees it first: a form's own listener cannot hide it
       try {
         if (s) f.requestSubmit(s); else f.requestSubmit();
-      } catch (e) { return "invalid"; } finally { f.removeEventListener("submit", on, true); }
+      } catch (e) { return "invalid"; } finally { document.removeEventListener("submit", on, true); }
       return fired ? "submitted" : "refused";
     })()`)
     // a submission that navigates: later steps must not run on the outgoing page

@@ -49,6 +49,8 @@ const POINTER_FORM = `<!doctype html><title>Pointer form</title>
 const NOGUARD_FORM = POINTER_FORM.replace("<form ", "<script>document.addEventListener = function () { throw new Error('no listeners'); };</script><form "); // the submit guard cannot be installed
 const SLEEP_FORM = POINTER_FORM.replace("onmousedown=\"this.type = 'submit'\"", "onmousedown=\"var x = new XMLHttpRequest(); x.open('GET', '/sleep', false); x.send(); this.type = 'submit'\""); // Sleep arrives during the click
 const DEST_FORM = POINTER_FORM.replace('<form ', '<form action="/a" ').replace('id="go"', 'id="go" formaction="/a"');
+const FORMACT_FORM = POINTER_FORM.replace('<form ', '<form id="the" action="/a" '); // only the FORM's action changes (the button has no formaction)
+const STOP_FORM = POINTER_FORM.replace('<form ', '<form id="the" ').replace("</form>", "</form><script>document.getElementById('the').addEventListener('submit', (e) => e.stopImmediatePropagation(), true);</script>"); // a form listener that hides the event from later ones
 const VALID_FORM = POINTER_FORM.replace('<input id="name">', '<input id="name" required value="x">'); // browser validation can stop a submission
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03", bio: "b".repeat(2500) }; // fake
 
@@ -59,7 +61,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : q.url === "/formact" ? FORMACT_FORM : q.url === "/stop" ? STOP_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -305,6 +307,7 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   // held submissions that must not go out, each reported for its own reason
   for (const [what, route, setup, expect] of [
     ["its destination changed while the user was asked", "dest", (ref) => { fakeHooks.beforeResume = async () => { await browser.callRef(ref(), "function () { this.formAction = '/b' }"); }; }, "page changed"],
+    ["only the form's action changed while the user was asked", "formact", (ref) => { fakeHooks.beforeResume = async () => { await browser.callRef(ref(), "function () { this.form.setAttribute('action', '/b') }"); }; }, "page changed"],
     ["the page's own validation stopped it", "valid", () => {}, "checks stopped"],
   ]) {
     const w = await standIn("true");
@@ -318,6 +321,16 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     }, mascot: () => w });
     fakeHooks.beforeResume = undefined;
     check(`a held submission is not sent when ${what}`, browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.length === 1 && r.skipped[0].includes(expect), JSON.stringify([browser.pageInfo().title, r]));
+  }
+
+  // a form listener that hides the submit event from later listeners does not make an approved submission look refused
+  {
+    const w = await standIn("true");
+    const r = await act(`click it at ${url}stop`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    check("an approved submission is reported as sent even if the form hides its submit event", r.skipped.length === 0 && r.done.length === 1, JSON.stringify(r));
   }
 
   // the held submission is not sent if its button is no longer a valid submitter (never without the submitter), and
