@@ -27,8 +27,8 @@ function log(event: string, fields: Record<string, unknown> = {}) {
 }
 const secs = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
 
-type Step = { do: "fill" | "click" | "type" | "key" | "scroll"; ref?: number; value?: string; x?: number; y?: number;
-  what?: string; text?: string; name?: string; personal?: boolean; amount?: number };
+type Step = { do: "fill" | "click" | "type" | "key" | "scroll" | "launch"; ref?: number; value?: string; x?: number; y?: number;
+  what?: string; text?: string; name?: string; personal?: boolean; amount?: number; app?: string; id?: string };
 type Plan = { say?: string; actions?: Step[]; skipped?: string[]; error?: string; more?: boolean };
 const MAX_PASSES = 8; // screen: plan what is visible, scroll, look again; a long form ends well before this
 export type ActContext = {
@@ -167,6 +167,16 @@ const SUBMIT_CHECK = `function () {
   if (this.tagName === "INPUT") return t === "submit" || t === "image";
   return this.tagName === "BUTTON" && t === "submit" && Boolean(this.form);
 }`;
+
+// tests only: the app ids "launched" instead of started
+export const fakeLaunched: string[] = [];
+export function launchApp(id: string): Promise<void> {
+  if (!/^[\w.+-]{1,120}\.desktop$/.test(id)) return Promise.reject(new Error("not an application id"));
+  if (FAKE_SCREEN) return Promise.resolve(void fakeLaunched.push(id));
+  return new Promise((resolve, reject) => {
+    execFile("gtk-launch", [id.replace(/\.desktop$/, "")], { timeout: 20_000 }, (err) => (err ? reject(new Error("could not open it")) : resolve()));
+  });
+}
 
 // ---------- screen control helper (electron/scripts/remote.py) ----------
 
@@ -344,6 +354,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     if (step.do === "click") return `Click “${step.what || "?"}”`;
     if (step.do === "type") return `Type “${step.text}”`;
     if (step.do === "scroll") return `Scroll ${(step.amount ?? 5) < 0 ? "up" : "down"}`;
+    if (step.do === "launch") return `Open the app “${step.app}”`;
     return `Press ${step.name}`;
   };
   let remote: ReturnType<typeof startRemote> | null = null;
@@ -402,7 +413,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
       // ---- one card for the whole pass (unless "Approve all" was given earlier) ----
       if (!all && mode !== "manual" && steps.length > 1) {
         const t = Date.now();
-        const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : ""}`).join("\n");
+        const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : s.do === "launch" ? "  (asks again)" : ""}`).join("\n");
         const head = (plan.say ? plan.say + "\n\n" : "") +
           (pass ? `More of the form (part ${pass + 1}). This look sent a new screenshot, which shows what was typed so far.\n` : "");
         const d = await approve(ctx.mascot(), head + list, true);
@@ -455,7 +466,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         }
         const askedAsRisky = risky(step);
         if (askedAsRisky) card = describe(step) + "\n⚠ This may submit or send."; // the live check may have just found it
-        if (!all || askedAsRisky) {
+        if (!all || askedAsRisky || step.do === "launch") { // opening an app is never covered by "Approve all" or Auto
           if (hidden) ctx.mascot()?.showInactive();
           hidden = false;
           const t = Date.now();
@@ -579,6 +590,17 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
             skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
             continue;
           }
+        } else if (step.do === "launch") {
+          // no screen helper needed: the desktop opens it. Only an installed app's own id is ever run, never text from the model
+          try {
+            await launchApp(step.id ?? "");
+          } catch (e) {
+            skipped.push(`${card}: ${(e as Error).message}`);
+            stop = true;
+            break;
+          }
+          for (let i = 0; i < 8 && !gone(); i++) await wait(500); // its window takes a moment: the next look is after this
+          filled.push(describe(step));
         } else {
           if (!remote) {
             remote = screenSession ?? startRemote(); // in control-screen mode GNOME already said yes
@@ -613,6 +635,8 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           filled.push(prev.what ?? "?");
           done.splice(done.lastIndexOf(describe(prev)), 1, `${prev.what ?? "a field"}: ${step.text}`);
         } else if (step.do !== "scroll" && !counted) done.push(card);
+        // what a later look must not repeat: a Return that started a search, a click that is not part of a field
+        if (!onPage && (step.do === "key" || (step.do === "click" && steps[steps.indexOf(step) + 1]?.do !== "type"))) filled.push(describe(step));
       }
       if (hidden) ctx.mascot()?.showInactive();
       hidden = false;

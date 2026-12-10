@@ -395,6 +395,44 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check(`a held submission is not sent when ${what}`, browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.length === 1, JSON.stringify([browser.pageInfo().title, r]));
   }
 
+  // "open Spotify and play ...": three looks. The launch always has its own card, even in Auto; typing + Return is
+  // one search; nothing is opened when the launch card is denied
+  for (const [mode, rule, wantLaunched] of [["auto", "true", 1], ["auto", "!text.includes('Open the app')", 0]]) {
+    const { setPermission, fakeLaunched } = await import("../dist/companion-act.js");
+    setPermission(mode);
+    fakeLaunched.length = 0; fakeSent.length = 0;
+    const apps = [{ id: "spotify_spotify.desktop", name: "Spotify", generic: "Music Player" }];
+    const looks = [
+      { say: "Opening Spotify.", more: true, actions: [{ do: "launch", app: "spotify" }, { do: "click", x: 1, y: 1, what: "blind" }] },
+      { say: "Searching.", more: true, actions: [{ do: "click", x: 500, y: 100, what: "Search" }, { do: "type", text: "diljit dosanjh" }, { do: "key", name: "Return" }] },
+      { say: "Playing.", more: false, actions: [{ do: "click", x: 400, y: 500, what: "Play" }] },
+    ];
+    const seen = [];
+    const request = async (msg) => {
+      seen.push(msg.done ?? null);
+      const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(here, "..", "..", "pii"))}); import brain
+d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"], None, d["apps"])))`;
+      return JSON.parse(execFileSync("python3", ["-I", "-c", py], { input: JSON.stringify({ raw: JSON.stringify(looks[seen.length - 1] ?? { actions: [] }), store: STORE, apps }) }));
+    };
+    const w2 = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
+    await w2.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = [];
+      window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() => window.companion.actDecide(id, opts.overview ? "all" : (${rule})), 20)));
+    </script>`));
+    registerAct(() => w2);
+    await closePageWindow();
+    const r = await act("open spotify and play diljit dosanjh", { request, mascot: () => w2 });
+    const cards = await w2.webContents.executeJavaScript("window.cards");
+    setPermission("plan");
+    if (wantLaunched) {
+      check("open an app and play: three looks, launched once, the blind step dropped", seen.length === 3 && fakeLaunched.join() === "spotify_spotify.desktop" && r.done.length >= 3, JSON.stringify({ seen, fakeLaunched, r }));
+      check("...the launch and the Return each had a card, nothing else", cards.length === 2 && cards[0].includes("Open the app “Spotify”") && cards[1].includes("Return"), JSON.stringify(cards));
+      check("...later looks know what was already done", seen[1]?.includes("Open the app “Spotify”") && seen[2]?.some((d) => d.includes("Return")), JSON.stringify(seen));
+      check("...the clicks and typing reached the screen helper after the launch", JSON.stringify(fakeSent.map((m) => Object.keys(m)[0])) === JSON.stringify(["click", "type", "key", "click"]), JSON.stringify(fakeSent));
+    } else {
+      check("a denied launch opens nothing and stops", fakeLaunched.length === 0 && seen.length === 1 && fakeSent.length === 0, JSON.stringify({ seen, fakeLaunched, fakeSent, r }));
+    }
+  }
+
   // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in
   for (const [abortAtChunk, want] of [[true, 2000], [false, 2500]]) {
     const w = await standIn("true");
