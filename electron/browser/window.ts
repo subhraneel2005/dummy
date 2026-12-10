@@ -547,15 +547,24 @@ export function callRef<T>(ref: number, functionDeclaration: string, args: unkno
 
 /** After a click whose submission was held ("submit-blocked"): submit it once (go) or drop it. It never clicks again,
  *  so the click's own handlers do not run twice. */
-export function resumeBlockedSubmit(go: boolean): Promise<boolean> {
+export function resumeBlockedSubmit(
+  go: boolean,
+  abort?: (at: string) => boolean,
+): Promise<"submitted" | "invalid" | "discarded"> {
   return mutex.run(async () => {
     const session = await activeSession()
-    return session.evaluate<boolean>(`(() => {
+    // cancelled while waiting for the lock or the session: the held submission is dropped, never sent
+    const send = go && !abort?.("resume")
+    // The original submitter is kept (it decides the destination, method and submitted data). If it is no longer a
+    // valid submit button of the form, nothing is sent: the page changed while the user was being asked.
+    return session.evaluate<"submitted" | "invalid" | "discarded">(`(() => {
       const b = window.__clawdBlockedSubmit;
       delete window.__clawdBlockedSubmit;
-      if (!b || !${go ? "true" : "false"}) return false;
-      try { b.form.requestSubmit(b.submitter || undefined); } catch (e) { b.form.requestSubmit(); }
-      return true;
+      if (!b || !${send ? "true" : "false"}) return "discarded";
+      try {
+        if (b.submitter) b.form.requestSubmit(b.submitter); else b.form.requestSubmit();
+        return "submitted";
+      } catch (e) { return "invalid"; }
     })()`)
   })
 }

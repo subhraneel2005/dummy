@@ -276,6 +276,24 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("an approved, held submission is resumed without clicking again", browser.pageInfo().title === "SUBMITTED:1", browser.pageInfo().title);
   }
 
+  // the held submission is not sent if its button is no longer a valid submitter (never without the submitter), and
+  // not if Sleep came while it waited
+  for (const [what, setup] of [
+    ["the button changed back while the user was asked", (ref) => { fakeHooks.beforeResume = async () => { await browser.callRef(ref(), "function () { this.type = 'button' }"); }; }],
+    ["Sleep came while it waited", () => { fakeHooks.duringHelper = (where) => where === "resume" && abortAct(); }],
+  ]) {
+    const w = await standIn("true");
+    let buttonRef = 0;
+    setup(() => buttonRef);
+    const r = await act(`click it at ${url}pointer`, { request: async (msg) => {
+      buttonRef = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref: buttonRef }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.beforeResume = undefined;
+    fakeHooks.duringHelper = undefined;
+    check(`a held submission is not sent when ${what}`, browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.length === 1, JSON.stringify([browser.pageInfo().title, r]));
+  }
+
   // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in
   for (const [abortAtChunk, want] of [[true, 2000], [false, 2500]]) {
     const w = await standIn("true");

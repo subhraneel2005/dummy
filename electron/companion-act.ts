@@ -169,7 +169,7 @@ export const fakeStats = { starts: 0, closes: 0 };
 // test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
 // before each browser effect, so a test can put a Sleep at exactly those moments
 export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown;
-  duringHelper?: (at: string) => void; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void } = {};
+  duringHelper?: (at: string) => void; beforeResume?: () => unknown; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
@@ -503,18 +503,31 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                 const t = Date.now();
                 const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
                 waited += Date.now() - t;
+                if (why === "submit-blocked") { // the click itself did happen: record it whatever follows
+                  done.push(card);
+                  counted = true;
+                }
                 if (d === "no" || gone()) {
-                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => false);
-                  if (why === "submit-blocked") { done.push(card); counted = true; } // the click itself did happen
+                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
                   skipped.push(`${describe(step)} (not approved; stopped here)`);
                   stop = true;
                   break;
                 }
-                if (why === "submit-blocked") await browser.resumeBlockedSubmit(true);
-                else await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
+                if (why === "submit-blocked") {
+                  await fakeHooks.beforeResume?.();
+                  const res = await browser.resumeBlockedSubmit(true, abortCheck);
+                  if (res !== "submitted") { // gone to sleep meanwhile, or the held button is no longer a valid submitter
+                    skipped.push(res === "invalid" ? `${describe(step)}: the page changed while waiting, so the held submission was not sent`
+                      : "Stopped: Clawd went to sleep.");
+                    stop = true;
+                    break;
+                  }
+                } else await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
               }
-              done.push(card); // the click happened: it is recorded even if the page then changed under later steps
-              counted = true;
+              if (!counted) {
+                done.push(card); // the click happened: it is recorded even if the page then changed under later steps
+                counted = true;
+              }
               // a click can change the page (Next, a menu): later refs must still be the same nodes the plan meant
               const rest = steps.slice(steps.indexOf(step) + 1).filter((s) => s.ref !== undefined);
               if (rest.length) {
