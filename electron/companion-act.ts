@@ -1,0 +1,621 @@
+// "Do it": form filling in Clawd's own browser window, and screen control through the RemoteDesktop portal.
+// The model plans once, from placeholders only (pii/brain.py fills the values locally). Every step is then
+// shown on a card in the mascot window and runs only after the user clicks Approve for that exact step.
+// A deny or a 2-minute silence stops the whole plan. Nothing that happens afterwards goes back to the model.
+import { BrowserWindow, ipcMain, screen } from "electron";
+import { execFile, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import * as browser from "./browser/window.js";
+
+const scripts = join(import.meta.dirname, "..", "scripts");
+const APPROVE_WAIT = 120_000;
+const LOGS = join(homedir(), ".cache", "claude-companion", "logs");
+
+// timings and counts only (never values, page text or the request), to find where a slow "Do it" spends its time
+function log(event: string, fields: Record<string, unknown> = {}) {
+  try {
+    mkdirSync(LOGS, { recursive: true, mode: 0o700 });
+    const file = join(LOGS, "act.log");
+    try { if (statSync(file).size > 1_000_000) renameSync(file, file + ".1"); } catch {}
+    appendFileSync(file, `${new Date().toISOString()} ${event}` +
+      Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join("") + "\n", { mode: 0o600 });
+  } catch {}
+}
+const secs = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
+
+type Step = { do: "fill" | "click" | "type" | "key" | "scroll"; ref?: number; value?: string; x?: number; y?: number;
+  what?: string; text?: string; name?: string; personal?: boolean; amount?: number };
+type Plan = { say?: string; actions?: Step[]; skipped?: string[]; error?: string; more?: boolean };
+const MAX_PASSES = 8; // screen: plan what is visible, scroll, look again; a long form ends well before this
+export type ActContext = {
+  request: (msg: object) => Promise<unknown>; // the brain, one request at a time
+  mascot: () => BrowserWindow | null;
+};
+
+// ---------- approval cards ----------
+
+type Decision = "yes" | "no" | "all";
+let waiting: { id: string; finish: (d: Decision) => void } | null = null;
+
+// One card. The overview card lists the whole plan: "all" runs it (steps that may submit still ask), "yes" goes
+// step by step, "no" cancels. A step card: "yes" or "no".
+function approve(mascot: BrowserWindow | null, text: string, overview = false): Promise<Decision> {
+  if (!mascot) return Promise.resolve("no");
+  const id = randomUUID(); // the page can only answer the card it was shown
+  mascot.showInactive();
+  mascot.webContents.send("act-card", id, text, { overview });
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => finish("no"), APPROVE_WAIT);
+    const finish = (yes: Decision) => {
+      clearTimeout(timer);
+      waiting = null;
+      if (!mascot.isDestroyed()) mascot.webContents.send("act-card", null, "");
+      resolve(yes);
+    };
+    waiting = { id, finish };
+  });
+}
+
+export function registerAct(mascot: () => BrowserWindow | null) {
+  ipcMain.on("companion:act-decide", (event, id: unknown, yes: unknown) => {
+    const win = mascot();
+    if (waiting && win && event.sender === win.webContents && id === waiting.id) {
+      waiting.finish(yes === "all" ? "all" : yes === true ? "yes" : "no");
+    }
+  });
+}
+
+export function cancelAct() {
+  waiting?.finish("no");
+}
+
+// Sleep or Quit: the running plan must not do anything more, even after "Approve all" (no card is waiting then).
+// Every effect checks the generation it started under.
+let actGen = 0;
+// screen helpers currently running: an abort also cancels a command already in flight (a long text being typed)
+const activeRemotes = new Set<{ cancel: () => void }>();
+export function abortAct() {
+  actGen++;
+  waiting?.finish("no");
+  for (const r of activeRemotes) r.cancel();
+}
+
+// ---------- Clawd's browser: dummy's embedded browser, hosted in a window of its own ----------
+
+let pageWin: BrowserWindow | null = null;
+export function closePageWindow(): Promise<void> { // tests: back to "no page open"
+  const w = pageWin;
+  return w ? new Promise((r) => { w.once("closed", () => r()); w.close(); }) : Promise.resolve();
+}
+
+function browserWindow() {
+  if (pageWin) return pageWin;
+  const w = new BrowserWindow({ width: 1100, height: 800, title: "Clawd's browser", autoHideMenuBar: true });
+  pageWin = w;
+  browser.setHostWindow(w);
+  const fit = () => {
+    const [width = 0, height = 0] = w.getContentSize();
+    browser.setBounds({ x: 0, y: 0, width, height });
+  };
+  w.on("resize", fit);
+  fit();
+  w.on("closed", () => {
+    browser.setHostWindow(null);
+    browser.close();
+    pageWin = null;
+  });
+  return w;
+}
+
+// what the page says about a field; runs in the page with `this` = the element
+const FIELD_INFO = `function () {
+  const a = (n) => (this.getAttribute && this.getAttribute(n)) || "";
+  const labels = this.labels ? [...this.labels].map((l) => l.textContent).join(" ") : "";
+  return { type: String(this.type || "").toLowerCase(),
+    hint: [a("name"), a("id"), a("autocomplete"), a("aria-label"), a("placeholder"), labels].join(" ") };
+}`;
+
+// Dropdowns, dates and checkboxes are set in code (typing keys into them does not work); text fields are
+// cleared and then typed into. Returns "" when done, "type" when the caller should type, or a reason.
+const SET_VALUE = `function (v) {
+  const fire = () => { this.dispatchEvent(new Event("input", { bubbles: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true })); return ""; };
+  if (this.tagName === "SELECT") {
+    const want = v.trim().toLowerCase(), opts = [...this.options];
+    const o = opts.find((o) => o.value.toLowerCase() === want || o.text.trim().toLowerCase() === want)
+      || opts.find((o) => o.text.trim().toLowerCase().startsWith(want));
+    if (!o) return "no option matches";
+    this.value = o.value;
+    return fire();
+  }
+  if (this.type === "checkbox" || this.type === "radio") {
+    if (this.checked !== /^(true|yes|on|1|checked)$/i.test(v.trim())) this.click();
+    return "";
+  }
+  if (["date", "month", "week", "time", "datetime-local", "color", "range"].includes(this.type)) {
+    this.value = v;
+    return this.value === v ? fire() : "the field did not take that value";
+  }
+  if ("value" in this) this.value = "";
+  return "type";
+}`;
+
+/** Fields the companion never types into, whatever the plan says. Exported for the test. */
+export function secretField(info: { type: string; hint: string }) {
+  return info.type === "password" || /\bcc-|password|one-time-code/i.test(info.hint) ||
+    /pass(word|code)?\b|cvv|cvc|\bcsc\b|card.?(num|no)|iban|\botp\b|\btotp\b|\bpin\b(?!\s*code)|one.?time|verification|security.?code|auth(entication)?.?code|\b2fa\b|\bmfa\b|recovery.?code/i.test(info.hint);
+}
+
+const SUBMITS = /submit|send|pay|buy|order|sign ?(up|in)|log ?in|register|confirm|place|apply|save|post|delete|continue|next|finish|checkout|subscribe|book|donate|add to (cart|bag)/i;
+
+// runs in the page with `this` = the element: does clicking it submit a form, whatever its label says?
+// (a <button> inside a form submits by default; so do input[type=submit|image])
+const SUBMIT_CHECK = `function () {
+  const t = String(this.type || "").toLowerCase();
+  if (this.tagName === "INPUT") return t === "submit" || t === "image";
+  return this.tagName === "BUTTON" && t === "submit" && Boolean(this.form);
+}`;
+
+// ---------- screen control helper (electron/scripts/remote.py) ----------
+
+// tests only (scripts/companion-act-smoke.mjs): stand-ins for GNOME's screenshot and remote-control portals
+const FAKE_SCREEN = process.env.COMPANION_FAKE_SCREEN === "1";
+export const fakeSent: object[] = [];
+export const fakeStats = { starts: 0, closes: 0 };
+// test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
+// before each browser effect, so a test can put a Sleep at exactly those moments
+export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown;
+  duringHelper?: (at: string) => void; beforeResume?: () => unknown; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void } = {};
+
+function startRemote(onExit?: () => void) {
+  if (FAKE_SCREEN) {
+    fakeStats.starts++;
+    fakeHooks.onStart?.();
+    return { ready: new Promise<{ ok?: true; ready?: true; error?: string }>((r) => setTimeout(() => r({ ready: true }), 60)), // like GNOME's dialog: not instant
+      send: async (msg: object) => (fakeHooks.onSend?.(msg), fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }),
+      cancel: () => {},
+      close: () => { fakeStats.closes++; onExit?.(); } };
+  }
+  const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
+  const handle = { cancel: () => { try { proc.stdin.write('{"cancel": true}\n'); } catch {} } };
+  activeRemotes.add(handle);
+  proc.on("exit", () => {
+    activeRemotes.delete(handle);
+    onExit?.();
+  });
+  proc.on("error", () => activeRemotes.delete(handle)); // python3 missing: no "exit" follows; next() reports "screen control stopped"
+  proc.on("close", () => activeRemotes.delete(handle));
+  proc.stdin.on("error", () => {}); // a helper that already exited: no uncaught EPIPE
+  const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const r = await lines.next();
+    if (r.done) throw new Error("screen control stopped");
+    return JSON.parse(r.value) as { ok?: true; ready?: true; error?: string };
+  };
+  return {
+    ready: next(),
+    send: (msg: object) => {
+      proc.stdin.write(JSON.stringify(msg) + "\n");
+      return next();
+    },
+    cancel: handle.cancel,
+    close: () => proc.stdin.end(), // the portal session ends with the process
+  };
+}
+
+function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
+  if (FAKE_SCREEN) {
+    fakeHooks.onScreenshot?.();
+    return Promise.resolve("iVBORw0KGgo=");
+  }
+  mascot?.hide(); // not in the picture
+  return new Promise((resolve, reject) =>
+    execFile("python3", ["-I", join(scripts, "screenshot.py"), "--full"], { timeout: 60_000 }, (err, out) => {
+      if (mascot && !mascot.isDestroyed()) mascot.showInactive(); // it may have been destroyed meanwhile (Sleep)
+      const path = out.trim();
+      if (err || !path) return reject(new Error("Screenshot failed or was refused."));
+      try {
+        resolve(readFileSync(path).toString("base64"));
+      } catch (e) {
+        reject(new Error("Could not read the screenshot: " + (e as Error).message)); // never leave the caller waiting
+      } finally {
+        try { unlinkSync(path); } catch {}
+      }
+    }));
+}
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ---------- control-screen mode: GNOME asks once when it is turned on; the session stays until it is turned off
+// (or the user stops sharing from the top bar). Meanwhile every request acts on the screen. ----------
+let screenSession: ReturnType<typeof startRemote> | null = null;
+let onScreenEnded: (() => void) | null = null;
+// Starting waits for GNOME's dialog, so two quick requests must share one start (never two helpers), and "off"
+// while it is starting closes the helper as soon as it is ready.
+let screenStarting: Promise<{ on: boolean; error?: string }> | null = null;
+let stopAfterStart = false;
+let screenReq = 0; // the newest request wins: a waiting "on" that a later request has overtaken does nothing
+
+export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ on: boolean; error?: string }> {
+  const mine = ++screenReq;
+  if (!on) {
+    if (screenStarting) {
+      stopAfterStart = true;
+      await screenStarting; // closes the helper itself when it sees the flag
+    }
+    const s = screenSession;
+    screenSession = null;
+    s?.close();
+    log("screen-mode", { on: false });
+    return { on: false };
+  }
+  if (screenSession) return { on: true };
+  if (screenStarting) {
+    if (!stopAfterStart) return screenStarting;
+    await screenStarting; // a start that Sleep already cancelled must not answer a newer request: wait, then begin afresh
+    if (mine !== screenReq) return { on: screenModeOn() }; // a newer request (an "off", say) came meanwhile: it decides
+    return setScreenMode(true, ended);
+  }
+  stopAfterStart = false;
+  const t = Date.now();
+  const start = (async (): Promise<{ on: boolean; error?: string }> => {
+    const s = startRemote(() => {
+      if (screenSession !== s) return;
+      screenSession = null; // stopped from GNOME's top bar, or the helper died
+      log("screen-mode", { on: false, reason: "ended" });
+      onScreenEnded?.();
+    });
+    const r = await s.ready.catch((e: Error) => ({ error: e.message }));
+    if (r.error || stopAfterStart) {
+      s.close();
+      log("screen-mode", { on: false, error: Boolean(r.error), secs: secs(t) });
+      return r.error ? { on: false, error: r.error } : { on: false };
+    }
+    screenSession = s;
+    onScreenEnded = ended ?? null;
+    log("screen-mode", { on: true, secs: secs(t) });
+    return { on: true };
+  })();
+  screenStarting = start;
+  const clear = () => { if (screenStarting === start) screenStarting = null; };
+  start.then(clear, clear);
+  return start;
+}
+export const screenModeOn = () => Boolean(screenSession);
+
+// ---------- the plan ----------
+
+export async function act(text: string, ctx: ActContext): Promise<{ say: string; done: string[]; skipped: string[] } | { error: string }> {
+  const t0 = Date.now();
+  const gen = actGen; // taken before anything is awaited: a Sleep during the page open must stop the action too
+  const gone = () => gen !== actGen;
+  const url = text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
+  if (url) {
+    browserWindow().show();
+    await browser.open(url); // opening a page writes nothing: no card (as in dummy)
+    log("page-open", { secs: secs(t0) });
+    fakeHooks.afterOpen?.();
+    if (gone()) return { say: "", done: [], skipped: ["Stopped: Clawd went to sleep."] };
+  }
+  // control-screen mode acts on the screen unless the request names a web address
+  const onPage = !(screenSession && !url) &&
+    Boolean(pageWin && browser.status().page && !browser.status().page!.url.startsWith("about:"));
+  // the screenshot shows every monitor but the remote-control session targets one: the click positions would be
+  // wrong. Refuse rather than click somewhere else.
+  if (!onPage && !FAKE_SCREEN && screen.getAllDisplays().length > 1) {
+    return { error: "Control screen works with one monitor for now: disconnect or mirror the others, then try again." };
+  }
+  let fields: { ref: number; role: string; name: string }[] = [];
+  let nodeOf = new Map<number, number | undefined>(); // page: which DOM node each planned ref pointed at
+  const done: string[] = [];
+  const skipped: string[] = [];
+  const filled: string[] = []; // screen: field labels already filled, so later passes do not repeat them
+  const says: string[] = [];
+  const label = (ref?: number) => fields.find((f) => f.ref === ref)?.name || `element ${ref}`;
+  // Anything that may submit, send or pay always gets its own card, even after "Approve all": a click on a form's
+  // submit control (checked in the page, not by its label), a click whose label says so, Return or Enter, and typed
+  // text that contains a newline (which presses Return).
+  const submitRefs = new Set<number>();
+  const risky = (step: Step) =>
+    (step.do === "click" && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
+    (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "")) ||
+    (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
+  // handed to the browser helpers, which call it right after their own waits (scrolling, focusing), before any effect
+  const abortCheck = (at: string) => {
+    fakeHooks.duringHelper?.(at);
+    return gone();
+  };
+  let hidden = false; // the mascot is hidden while it acts on the screen; always shown again at the end
+  const describe = (step: Step) => {
+    if (step.do === "fill") return `Fill “${label(step.ref)}” with “${step.value}”`;
+    if (step.do === "click" && onPage) return `Click “${label(step.ref)}” on the page`;
+    if (step.do === "click") return `Click “${step.what || "?"}”`;
+    if (step.do === "type") return `Type “${step.text}”`;
+    if (step.do === "scroll") return `Scroll ${(step.amount ?? 5) < 0 ? "up" : "down"}`;
+    return `Press ${step.name}`;
+  };
+  let remote: ReturnType<typeof startRemote> | null = null;
+  let all = false; // "Approve all" covers every later pass too
+  let waited = 0;
+  const finish = (extra: Record<string, unknown> = {}) =>
+    log("done", { total: secs(t0), waiting_for_you: (waited / 1000).toFixed(1), done: done.length, skipped: skipped.length, ...extra });
+
+  try {
+    for (let pass = 0; pass < (onPage ? 1 : MAX_PASSES); pass++) {
+      // ---- look and plan ----
+      let plan: Plan;
+      let t = Date.now();
+      if (onPage) {
+        const snap = await browser.snapshotPage({ includeOffscreen: true }); // the whole page: one pass is enough
+        fields = snap.nodes.slice(0, 200).map((n) => ({ ref: n.ref, role: n.role, name: n.name.slice(0, 120) }));
+        log("snapshot", { secs: secs(t), nodes: snap.nodes.length, sent: fields.length });
+        if (gone()) break; // Sleep while the page was read: nothing is sent to the brain
+        nodeOf = new Map(fields.map((f) => [f.ref, browser.refNode(f.ref)])); // the nodes the plan will be about
+        t = Date.now();
+        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields } })) as Plan;
+      } else {
+        let image: string;
+        try {
+          image = await fullScreenshot(ctx.mascot());
+        } catch (e) {
+          log("screenshot-failed", { secs: secs(t) });
+          if (pass) break; // keep what earlier passes did
+          return { error: (e as Error).message };
+        }
+        log("screenshot", { pass, secs: secs(t), kb: Math.round(image.length * 0.75 / 1024) });
+        if (gone()) break; // Sleep during the capture: the image is never handed to the brain
+        t = Date.now();
+        plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image }, done: [...filled] })) as Plan;
+      }
+      log("plan", { mode: onPage ? "page" : "screen", pass, secs: secs(t), steps: plan.actions?.length ?? 0, more: Boolean(plan.more), error: Boolean(plan.error) });
+      if (plan.error) {
+        if (pass) break;
+        return { error: plan.error };
+      }
+      if (gone()) break;
+      if (plan.say) says.push(plan.say);
+      skipped.push(...(plan.skipped ?? []));
+      const steps = plan.actions ?? [];
+      if (!steps.length) break;
+      if (onPage) { // which clicks submit a form, whatever they are called
+        for (const s of steps) {
+          if (s.do !== "click" || s.ref === undefined) continue;
+          try {
+            if (await browser.callRef<boolean>(s.ref, SUBMIT_CHECK)) submitRefs.add(s.ref);
+          } catch {} // a detached element: the label check still applies
+        }
+      }
+
+      // ---- one card for the whole pass (unless "Approve all" was given earlier) ----
+      if (!all && steps.length > 1) {
+        const t = Date.now();
+        const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : ""}`).join("\n");
+        const head = (plan.say ? plan.say + "\n\n" : "") +
+          (pass ? `More of the form (part ${pass + 1}). This look sent a new screenshot, which shows what was typed so far.\n` : "");
+        const d = await approve(ctx.mascot(), head + list, true);
+        waited += Date.now() - t;
+        if (d === "no") {
+          skipped.push(pass ? "Stopped before the rest of the form." : "Cancelled before any step ran.");
+          break;
+        }
+        all = d === "all";
+      }
+
+      // ---- run it ----
+      let clicked = false; // on the screen, typing goes only into what one of our clicks just focused
+      let stop = false;
+      for (const step of steps) {
+        if (gone()) {
+          skipped.push("Stopped: Clawd went to sleep.");
+          stop = true;
+          break;
+        }
+        let card = describe(step) + (risky(step) ? "\n⚠ This may submit or send." : "");
+        if (onPage && step.do === "fill") {
+          try {
+            const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
+            if (secretField(info)) {
+              skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+              continue;
+            }
+          } catch (e) {
+            skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
+            continue;
+          }
+        }
+        if (!onPage && (step.do === "type" || step.do === "key") && !clicked) {
+          skipped.push(`${card}: nothing was clicked first, so it could land in the wrong window`);
+          continue;
+        }
+        // a button's type can change while the plan runs (an earlier fill may turn it into a submit): ask the page
+        // again for every click; if it cannot say, treat the click as a submit
+        const submitNow = async () => {
+          try {
+            return Boolean(await browser.callRef<boolean>(step.ref!, SUBMIT_CHECK));
+          } catch {
+            return true;
+          }
+        };
+        if (onPage && step.do === "click") {
+          if (await submitNow()) submitRefs.add(step.ref!);
+          else submitRefs.delete(step.ref!);
+        }
+        const askedAsRisky = risky(step);
+        if (askedAsRisky) card = describe(step) + "\n⚠ This may submit or send."; // the live check may have just found it
+        if (!all || askedAsRisky) {
+          if (hidden) ctx.mascot()?.showInactive();
+          hidden = false;
+          const t = Date.now();
+          const d = await approve(ctx.mascot(), card);
+          waited += Date.now() - t;
+          if (d === "no") {
+            skipped.push(`${card} (not approved; stopped here)`);
+            stop = true;
+            break;
+          }
+        }
+        if (gone()) { // Sleep while a card was open or an earlier step ran
+          skipped.push("Stopped: Clawd went to sleep.");
+          stop = true;
+          break;
+        }
+        const tStep = Date.now();
+        let counted = false; // a page click is recorded as soon as it happened
+        if (onPage) {
+          try {
+            if (step.do === "fill") { // the field may have changed while the card waited: check again, right before typing
+              const again = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
+              if (secretField(again)) {
+                skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+                continue;
+              }
+            }
+            await fakeHooks.beforePageEffect?.(step);
+            if (gone()) { // Sleep while the page was being asked: no effect after that
+              skipped.push("Stopped: Clawd went to sleep.");
+              stop = true;
+              break;
+            }
+            if (step.do === "click") {
+              // the check runs after the element is scrolled into view, the last moment before the press: a button
+              // that has become a submit control then gets its own card, even after "Approve all"
+              // a click already approved as a submit has no check; a plain click is checked after the scroll and guarded
+              // against submitting during the click itself (see clickRef)
+              const verify = askedAsRisky ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
+                await fakeHooks.afterScroll?.(run); // test-only: the page changes while the element is scrolled into view
+                try {
+                  return !(await run<boolean>(SUBMIT_CHECK));
+                } catch {
+                  return false; // cannot tell: treat it as a submit
+                }
+              };
+              try {
+                await browser.clickRef(step.ref!, abortCheck, verify);
+              } catch (e) {
+                // "needs-approval": the click was NOT made (it would submit); "submit-blocked": it was made and only
+                // its submission was held, so approving resumes that submission and must not click again
+                const why = (e as Error).message;
+                if (why !== "needs-approval" && why !== "submit-blocked") throw e;
+                submitRefs.add(step.ref!);
+                if (why === "submit-blocked") { // the click itself did happen: record it whatever follows
+                  done.push(card);
+                  counted = true;
+                }
+                if (gone()) { // Sleep while the click ran: no card for the old plan on a new mascot
+                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
+                  skipped.push("Stopped: Clawd went to sleep.");
+                  stop = true;
+                  break;
+                }
+                const t = Date.now();
+                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
+                waited += Date.now() - t;
+                if (d === "no" || gone()) {
+                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
+                  skipped.push(`${describe(step)} (not approved; stopped here)`);
+                  stop = true;
+                  break;
+                }
+                if (why === "submit-blocked") {
+                  await fakeHooks.beforeResume?.();
+                  const res = await browser.resumeBlockedSubmit(true, abortCheck);
+                  if (res !== "submitted") { // gone to sleep meanwhile, or the held button is no longer a valid submitter
+                    skipped.push(gone() ? "Stopped: Clawd went to sleep."
+                      : res === "invalid" ? `${describe(step)}: the page changed while waiting, so the held submission was not sent`
+                      : res === "refused" ? `${describe(step)}: the page's own checks stopped the submission (a required field may be empty); nothing was sent`
+                      : `${describe(step)}: the held submission is no longer available (the page changed); ask again for a new plan`);
+                    stop = true;
+                    break;
+                  }
+                } else await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
+              }
+              if (!counted) {
+                done.push(card); // the click happened: it is recorded even if the page then changed under later steps
+                counted = true;
+              }
+              // a click can change the page (Next, a menu): later refs must still be the same nodes the plan meant
+              const rest = steps.slice(steps.indexOf(step) + 1).filter((s) => s.ref !== undefined);
+              if (rest.length) {
+                const snap = await browser.snapshotPage({ includeOffscreen: true });
+                const names = new Map(snap.nodes.map((n) => [n.ref, n.name.slice(0, 120)]));
+                if (rest.some((s) => names.get(s.ref!) !== label(s.ref) || browser.refNode(s.ref!) !== nodeOf.get(s.ref!))) {
+                  skipped.push("The page changed after that click, so the remaining steps were not run (ask again for the rest).");
+                  stop = true;
+                  break;
+                }
+              }
+            } else {
+              const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value], abortCheck);
+              if (r === "type" && gone()) { // Sleep between clearing the field and typing into it
+                skipped.push("Stopped: Clawd went to sleep.");
+                stop = true;
+                break;
+              }
+              if (r === "type") await browser.typeRef(step.ref!, step.value!, false, abortCheck);
+              else if (r) {
+                skipped.push(`“${label(step.ref)}”: ${r}`);
+                continue;
+              }
+            }
+          } catch (e) { // a page-side error is a skipped field, not a filled one
+            if (gone()) { // the helper stopped because Sleep came during its own wait
+              skipped.push("Stopped: Clawd went to sleep.");
+              stop = true;
+              break;
+            }
+            skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
+            continue;
+          }
+        } else {
+          if (!remote) {
+            remote = screenSession ?? startRemote(); // in control-screen mode GNOME already said yes
+            const r = await remote.ready;
+            if (r.error) return { error: r.error };
+          }
+          if (!hidden) { // out of the way once, so focus and clicks go to the app underneath
+            ctx.mascot()?.hide();
+            hidden = true;
+            await wait(300);
+          }
+          if (gone()) { // Sleep while the helper started or the mascot was hiding: nothing is sent
+            skipped.push("Stopped: Clawd went to sleep.");
+            stop = true;
+            break;
+          }
+          const msg = step.do === "click" ? { click: [step.x, step.y] } : step.do === "type" ? { type: step.text }
+            : step.do === "scroll" ? { scroll: [step.x, step.y, step.amount ?? 5] } : { key: step.name };
+          const r = await remote.send(msg).catch((e: Error) => ({ error: e.message })); // the helper may have exited
+          if (r.error) {
+            skipped.push(`${card}: ${r.error}`);
+            stop = true;
+            break;
+          }
+          if (step.do === "click") clicked = true;
+          if (step.do === "scroll") await wait(500); // let the page settle before the next look
+        }
+        log("step", { do: step.do, secs: secs(tStep) });
+        // the summary: a screen click and the typing after it read as one line, "Email: …"
+        const prev = steps[steps.indexOf(step) - 1];
+        if (!onPage && step.do === "type" && prev?.do === "click") {
+          filled.push(prev.what ?? "?");
+          done.splice(done.lastIndexOf(describe(prev)), 1, `${prev.what ?? "a field"}: ${step.text}`);
+        } else if (step.do !== "scroll" && !counted) done.push(card);
+      }
+      if (hidden) ctx.mascot()?.showInactive();
+      hidden = false;
+      if (stop || onPage || !plan.more) break;
+    }
+  } finally {
+    if (hidden) {
+      const m = ctx.mascot();
+      if (m && !m.isDestroyed()) m.showInactive(); // also when a step threw
+    }
+    if (remote !== screenSession) remote?.close(); // the mode's session stays open
+    finish();
+  }
+  return { say: says[0] ?? "", done, skipped };
+}

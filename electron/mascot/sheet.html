@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Sprout: design sheet</title>
+<link rel="stylesheet" href="art.css">
+<style>
+  body { margin: 0; padding: 24px; background: #f4f1ea; color: #1d2b2a; font: 14px system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p { margin: 0 0 20px; color: #4d5c5b; max-width: 760px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 180px); gap: 16px; }
+  figure { margin: 0; background: #fff; border-radius: 14px; padding: 14px 10px 10px; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  figure .mascot { width: 120px; height: 120px; }
+  figcaption b { display: block; margin-top: 6px; }
+  figcaption span { color: #5d6b6a; font-size: 12.5px; }
+</style>
+</head>
+<body>
+  <h1>Sprout</h1>
+  <p>Sprout is a soft pebble with a two-leaf sprout. It moves like jelly: it squashes before a jump, stretches in the air and settles on landing. The leaf shows its mood, and in the companion the eyes follow your cursor (eye tracking is a companion-only behaviour, not shown on this sheet).</p>
+  <div class="grid">
+    <figure><div class="mascot" data-state="idle"></div><figcaption><b>Idle</b><span>still; blinks unevenly</span></figcaption></figure>
+    <figure><div class="mascot" data-state="listen"></div><figcaption><b>Listening</b><span>input open: leans in, eyes widen, hand up</span></figcaption></figure>
+    <figure><div class="mascot" data-state="think"></div><figcaption><b>Thinking</b><span>eyes up and to the side, leaf twirls</span></figcaption></figure>
+    <figure><div class="mascot" data-state="talk"></div><figcaption><b>Talking</b><span>mouth moves while the answer appears</span></figcaption></figure>
+    <figure><div class="mascot hop-loop" data-state="idle"></div><figcaption><b>Happy hop</b><span>squash, jump, stretch, land; plays when an answer arrives</span></figcaption></figure>
+    <figure><div class="mascot look-loop" data-state="idle"></div><figcaption><b>Fidget</b><span>every 25–45 s: looks around, sways its leaf or hops</span></figcaption></figure>
+    <figure><div class="mascot" data-state="sad"></div><figcaption><b>Sad</b><span>an error: slumps, leaf droops</span></figcaption></figure>
+    <figure><div class="mascot" data-state="sleep"></div><figcaption><b>Asleep</b><span>after 10 minutes without use; still, so it costs no CPU; wakes on hover</span></figcaption></figure>
+  </div>
+  <script src="art.js"></script>
+  <script src="sheet.js"></script>
+</body>
+</html>

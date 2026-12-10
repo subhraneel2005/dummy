@@ -478,12 +478,52 @@ export function takeScreenshot(): Promise<Buffer> {
 }
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
-export function clickRef(ref: number): Promise<PageInfo> {
+// where a submission goes: the submitter's own formaction/formmethod only if the attribute is present (the property
+// is never empty: it falls back to the document URL), else the form's
+const DEST_JS = `(f, s) => (s && s.hasAttribute("formaction") ? s.formAction : f.action) + " " + (s && s.hasAttribute("formmethod") ? s.formMethod : f.method)`
+const SUBMIT_GUARD_ON = `(() => {
+  const dest = ${DEST_JS};
+  const g = { blocked: false, pending: null, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; g.pending = { form: e.target, submitter: e.submitter, dest: dest(e.target, e.submitter) }; } };
+  window.__clawdSubmitGuard = g;
+  document.addEventListener("submit", g.fn, true);
+  return true;
+})()`
+const SUBMIT_GUARD_OFF = `(() => {
+  const g = window.__clawdSubmitGuard;
+  if (!g) return false;
+  document.removeEventListener("submit", g.fn, true);
+  delete window.__clawdSubmitGuard;
+  if (g.blocked) window.__clawdBlockedSubmit = g.pending; // kept: the click has already run, only its submission is held
+  return g.blocked;
+})()`
+
+export function clickRef(
+  ref: number,
+  abort?: (at: string) => boolean,
+  // runs after the scroll, inside this call's lock, so it gets `run` (a function evaluated on the target node) rather
+  // than calling callRef, which would wait for the same lock
+  verify?: (run: <T>(functionDeclaration: string) => Promise<T>) => Promise<boolean>,
+): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
+    let blocked = false
     const box = await session.scrollIntoView(refs.resolve(ref))
-    await session.clickAt(box)
+    if (abort?.("scroll")) throw new Error("aborted") // cancelled while scrolling: nothing is clicked
+    // the page may have changed while scrolling (a button that becomes a submit control): the caller checks again
+    // and the click is not made if it says no
+    if (verify && !(await verify(<T>(fn: string) => session.callOn<T>(refs.resolve(ref), fn)))) throw new Error("needs-approval")
+    // A page script can still turn the button into a submit control from a pointer handler (mousemove, mousedown,
+    // mouseup) after the check. While a verified click runs, form submission is blocked, and if one was attempted the
+    // click is reported as needing approval, so the form is not submitted without it.
+    // no guard, no pointer input: the click goes through the separate approval path instead
+    if (verify) await session.evaluate(SUBMIT_GUARD_ON).catch(() => { throw new Error("needs-approval"); })
+    try {
+      await session.clickAt(box, abort)
+    } finally {
+      blocked = verify ? Boolean(await session.evaluate<boolean>(SUBMIT_GUARD_OFF).catch(() => false)) : false
+    }
+    if (blocked) throw new Error("submit-blocked") // the click ran, its submission was held: ask, then resume it (no second click)
     // A click often navigates, but usually does not. Wait only if it does.
     await settleAfterAction(session, before)
     return requirePage()
@@ -491,15 +531,64 @@ export function clickRef(ref: number): Promise<PageInfo> {
 }
 
 /** Focuses a snapshot ref and types into it, optionally submitting with Enter. */
-export function typeRef(ref: number, text: string, submit = false): Promise<PageInfo> {
+export function typeRef(ref: number, text: string, submit = false, abort?: (at: string) => boolean): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
-    await session.typeText(refs.resolve(ref), text, submit)
+    await session.typeText(refs.resolve(ref), text, submit, abort)
     // Submitting usually navigates; typing without submit never does.
     if (submit) await settleAfterAction(session, before)
     return requirePage()
   })
+}
+
+/** Runs a function on a snapshot ref's node (`this` = the element) and returns its JSON result. */
+export function callRef<T>(ref: number, functionDeclaration: string, args: unknown[] = [], abort?: (at: string) => boolean): Promise<T> {
+  return mutex.run(async () => {
+    const session = await activeSession()
+    return session.callOn<T>(refs.resolve(ref), functionDeclaration, args, abort)
+  })
+}
+
+/** After a click whose submission was held ("submit-blocked"): submit it once (go) or drop it. It never clicks again,
+ *  so the click's own handlers do not run twice. */
+export function resumeBlockedSubmit(
+  go: boolean,
+  abort?: (at: string) => boolean,
+): Promise<"submitted" | "invalid" | "refused" | "discarded"> {
+  return mutex.run(async () => {
+    const session = await activeSession()
+    // cancelled while waiting for the lock or the session: the held submission is dropped, never sent
+    const send = go && !abort?.("resume")
+    const before = (await session.pageInfo()).url
+    // The original submitter is kept (it decides the data). If it is no longer a valid submit button of the form, or
+    // its destination or method changed while the user was being asked, nothing is sent. "refused": the page's own
+    // validation stopped it (no submit event), which is not a submission.
+    const res = await session.evaluate<"submitted" | "invalid" | "refused" | "discarded">(`(() => {
+      const b = window.__clawdBlockedSubmit;
+      delete window.__clawdBlockedSubmit;
+      if (!b || !${send ? "true" : "false"}) return "discarded";
+      const f = b.form, s = b.submitter;
+      if ((${DEST_JS})(f, s) !== b.dest) return "invalid";
+      let fired = false;
+      const on = (e) => { if (e.target === f) fired = true; };
+      const root = Node.prototype.getRootNode.call(f); // the document, or the shadow root the page moved the form into: seen before the form's own listeners
+      root.addEventListener("submit", on, true);
+      try {
+        if (s) HTMLFormElement.prototype.requestSubmit.call(f, s); else HTMLFormElement.prototype.requestSubmit.call(f); // built-ins, not f.x: a field named like one shadows it
+      } catch (e) { return "invalid"; } finally { root.removeEventListener("submit", on, true); }
+      return fired ? "submitted" : "refused";
+    })()`)
+    // a submission that navigates: later steps must not run on the outgoing page
+    if (res === "submitted") await settleAfterAction(session, before)
+    return res
+  })
+}
+
+/** The DOM node a snapshot ref points at (stable while the node exists), or undefined. Lets a caller notice that a
+ *  later snapshot gave the same ref number to a different element. */
+export function refNode(ref: number): number | undefined {
+  return refs.map.get(ref)
 }
 
 export function go(direction: "back" | "forward" | "reload"): Promise<PageInfo> {

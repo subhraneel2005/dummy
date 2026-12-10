@@ -1,0 +1,28 @@
+body { margin: 0; background: #f6f3ee; color: #1d1d1b; font: 14px/1.45 system-ui, sans-serif; }
+main { max-width: 500px; margin: 0 auto; padding: 20px 24px 28px; }
+h1 { font-size: 20px; margin: 0 0 6px; }
+.muted, small { color: #5f5c56; }
+fieldset { border: 1px solid #ddd6cb; border-radius: 10px; margin: 14px 0; padding: 10px 14px 12px; background: #fff; }
+legend { font-weight: 600; padding: 0 4px; }
+.choice, .row { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; }
+.row > span:first-child:not(:has(b)) { min-width: 92px; padding-top: 5px; }
+input[type="password"], input:not([type]) { flex: 1; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cfc6b8; border-radius: 6px; font: inherit; }
+em { font-style: normal; font-size: 12px; padding: 1px 6px; border-radius: 9px; background: #eee8de; }
+em.ok { background: #dcefdc; color: #24572a; }
+em.bad { background: #f6dcd6; color: #8a2b16; }
+code { background: #f0ebe3; padding: 0 4px; border-radius: 4px; }
+.actions { display: flex; gap: 10px; justify-content: flex-end; }
+button { font: inherit; padding: 7px 14px; border-radius: 7px; border: 1px solid #cfc6b8; background: #fff; cursor: pointer; }
+button.primary { background: #c96442; border-color: #c96442; color: #fff; }
+#result { min-height: 1.4em; white-space: pre-wrap; }
+#result.bad { color: #8a2b16; }
+select { font: inherit; padding: 5px 8px; border: 1px solid #cfc6b8; border-radius: 6px; background: #fff; }
+.group { margin: 8px 0; }
+.group-label { display: block; font-weight: 600; margin-bottom: 2px; }
+.opt { display: flex; gap: 8px; align-items: flex-start; margin: 3px 0 3px 4px; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+.btns button { padding: 5px 10px; font-size: 13px; }
+small.path { display: block; font-size: 12px; word-break: break-all; margin-top: 4px; }
+.keys { border-collapse: collapse; margin: 6px 0 8px; font-size: 13px; }
+.keys td { padding: 2px 14px 2px 0; }
+kbd { background: #f0ebe3; border: 1px solid #ddd6cb; border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; }

@@ -405,11 +405,36 @@ export class CdpSession {
     return box
   }
 
+  /** Runs `functionDeclaration` with `this` = the node and returns its JSON-able result. */
+  async callOn<T>(backendNodeId: number, functionDeclaration: string, args: unknown[] = [], abort?: (at: string) => boolean): Promise<T> {
+    const { object } = await this.#send<{ object: { objectId: string } }>(DOM_DOMAIN, "resolveNode", { backendNodeId })
+    try {
+      if (abort?.("resolve")) throw new Error("aborted") // cancelled while the node was being resolved: nothing is run on it
+      const { result, exceptionDetails } = await this.#send<{
+        result: { value: T }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }>(RUNTIME_DOMAIN, "callFunctionOn", {
+        objectId: object.objectId,
+        functionDeclaration,
+        arguments: args.map((value) => ({ value })),
+        returnByValue: true,
+      })
+      // a page-side exception (for example a value setter that throws) must not look like success
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text ?? "the page function failed")
+      return result.value
+    } finally {
+      await this.#send(RUNTIME_DOMAIN, "releaseObject", { objectId: object.objectId })
+    }
+  }
+
   /** Clicks the centre of a box using real mouse events, as a person would. */
-  async clickAt(box: Box): Promise<void> {
+  async clickAt(box: Box, abort?: (at: string) => boolean): Promise<void> {
     const x = Math.round(box.x + box.width / 2)
     const y = Math.round(box.y + box.height / 2)
+    if (abort?.("click-start")) throw new Error("aborted")
     await this.#send(INPUT_DOMAIN, "dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 })
+    // cancelled during the move: no press. Once a press is sent, its release always follows.
+    if (abort?.("click-move")) throw new Error("aborted")
     await this.#send(INPUT_DOMAIN, "dispatchMouseEvent", {
       type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1,
     })
@@ -419,15 +444,20 @@ export class CdpSession {
   }
 
   /** Focuses a node and types into it, then optionally presses Enter. */
-  async typeText(backendNodeId: number, text: string, submit = false): Promise<void> {
+  async typeText(backendNodeId: number, text: string, submit = false, abort?: (at: string) => boolean): Promise<void> {
     await this.scrollIntoView(backendNodeId)
+    if (abort?.("type-focus")) throw new Error("aborted") // Sleep during the scroll: no focus change, no focus handlers
     await this.#send(DOM_DOMAIN, "focus", { backendNodeId })
+    // the caller can cancel (the companion going to sleep): check after the waits above, before any text goes in
+    if (abort?.("type-start")) throw new Error("aborted")
 
     for (let i = 0; i < text.length; i += TYPE_CHUNK) {
+      if (i > 0 && abort?.("type-chunk")) throw new Error("aborted") // a long value goes in several chunks: check between them
       await this.#send(INPUT_DOMAIN, "insertText", { text: text.slice(i, i + TYPE_CHUNK) })
     }
 
     if (submit) {
+      if (abort?.("type-enter")) throw new Error("aborted")
       // `text: "\r"` is what makes this a *press* rather than a bare key event.
       // Without it Chromium treats the Enter as a key state change only, and
       // implicit form submission never happens — so typing into a field of a

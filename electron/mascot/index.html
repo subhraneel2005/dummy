@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<title>Companion</title>
+<link rel="stylesheet" href="art.css">
+<link rel="stylesheet" href="claude/claude-art.css">
+<link rel="stylesheet" href="panel.css">
+</head>
+<body data-h="right" data-v="bottom">
+  <!-- #stage is measured: the window is sized to exactly this, so empty space never blocks the desktop -->
+  <div id="stage">
+    <section id="panel" hidden aria-label="Companion">
+      <header id="head" title="Drag to move">
+        <span class="title"><span class="dot"></span>Clawd</span>
+        <span class="head-tools">
+          <button id="chats-btn" type="button" class="icon" title="Previous chats" aria-label="Previous chats" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg></button>
+          <button id="new" type="button" class="icon" title="New chat" aria-label="New chat">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="close" type="button" class="icon" title="Close (Esc)" aria-label="Close">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </span>
+      </header>
+      <div id="chats" hidden>
+        <div class="chats-head">Previous chats <span class="muted">· ★ keeps a chat forever</span></div>
+        <div id="chat-list" role="list"></div>
+      </div>
+      <div id="log" role="log" aria-live="polite">
+        <div id="empty" class="empty">
+          <b>Hi, I'm Clawd.</b>
+          <span>Ask about your notes, speak, show me your screen, or let me fill a form. Every action waits for your OK.</span>
+        </div>
+        <div id="bubble" class="msg bot" hidden></div>
+        <div id="files" hidden></div>
+        <div id="actions" hidden>
+          <button id="copy" type="button" class="chip">Copy</button>
+          <button id="speak" type="button" class="chip">Read aloud</button>
+        </div>
+      </div>
+      <div id="remind" class="card" role="alert" hidden>
+        <div id="remind-text"></div>
+        <div class="card-buttons">
+          <button id="remind-later" type="button" class="chip">In 10 min</button>
+          <button id="remind-done" type="button" class="chip accent">Done 💧</button>
+        </div>
+      </div>
+      <div id="act" class="card" role="alertdialog" aria-labelledby="act-text" hidden>
+        <div class="card-label">Clawd wants to:</div>
+        <div id="act-text"></div>
+        <div class="card-buttons">
+          <button id="act-no" type="button" class="chip">Deny (stop)</button>
+          <button id="act-all" type="button" class="chip accent" hidden title="Run every step; anything that may submit or send still asks">Approve all</button>
+          <button id="act-yes" type="button" class="chip accent">Approve</button>
+        </div>
+      </div>
+      <form id="form" hidden>
+        <div class="composer">
+          <textarea id="input" rows="1" aria-label="Ask the companion" placeholder="Ask anything…" maxlength="4000" autocomplete="off"></textarea>
+          <button id="send" type="submit" class="send" title="Send (Enter)" aria-label="Send">
+            <svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        </div>
+        <div class="tools">
+          <button id="mic" type="button" class="tool" title="Speak your question; click again to stop">
+            <svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span>Speak</span></button>
+          <button id="shot" type="button" class="tool" title="Pick a part of the screen to send with your question">
+            <svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3"/></svg><span>Screen</span></button>
+          <button id="control" type="button" class="tool" aria-pressed="false" title="Control screen: GNOME asks once; then every request acts on your screen and fills forms (Super+Shift+X). Put a full https:// address in the request to use Clawd's own browser instead.">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Control</span></button>
+          <span id="shot-chip" hidden>📎 screenshot <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
+        </div>
+      </form>
+    </section>
+    <div class="row">
+      <span id="drag" title="Drag to move" aria-hidden="true">
+        <svg viewBox="0 0 12 20"><circle cx="3" cy="4" r="1.4"/><circle cx="9" cy="4" r="1.4"/><circle cx="3" cy="10" r="1.4"/><circle cx="9" cy="10" r="1.4"/><circle cx="3" cy="16" r="1.4"/><circle cx="9" cy="16" r="1.4"/></svg>
+      </span>
+      <button id="mascot" type="button" aria-label="Ask the companion">
+        <span id="art" class="mascot"></span>
+        <span id="hearts" aria-hidden="true"></span>
+      </button>
+    </div>
+  </div>
+  <script src="frames.js"></script>
+  <script src="art.js"></script>
+  <!-- the Claude mascot, if installed locally (not in git), replaces Sprout -->
+  <script src="../node_modules/gsap/dist/gsap.min.js"></script>
+  <script src="claude/claude-art.js"></script>
+  <script src="md.js"></script>
+  <script src="mascot.js"></script>
+  <script src="act.js"></script>
+</body>
+</html>

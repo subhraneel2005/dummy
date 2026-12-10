@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc -b && tsc -p tsconfig.preload.json",
     "dev": "sh scripts/dev.sh",
+    "companion": "npm run build && sh scripts/companion.sh",
     "dev:electron": "npm run build && electron .",
     "setup:whisper": "sh scripts/setup-whisper.sh",
     "db:generate": "drizzle-kit generate",
@@ -14,7 +15,10 @@
     "test:terminal": "npm run build && electron scripts/terminal-smoke.mjs",
     "test:approvals": "node --experimental-strip-types scripts/approval-smoke.mjs",
     "test:backends": "node --experimental-strip-types scripts/browser-backends-smoke.mjs",
-    "test": "npm run test:providers && npm run test:approvals && npm run test:backends && npm run build && electron scripts/browser-smoke.mjs && electron scripts/terminal-smoke.mjs"
+    "test": "npm run test:providers && npm run test:approvals && npm run test:backends && npm run build && electron scripts/browser-smoke.mjs && electron scripts/terminal-smoke.mjs",
+    "test:act": "npm run build && COMPANION_FAKE_SCREEN=1 electron scripts/companion-act-smoke.mjs && python3 -I scripts/remote.py selftest && python3 -B ../pii/brain.py selftest",
+    "test:remote-live": "python3 -I scripts/remote-smoke.py",
+    "test:md": "electron scripts/md-smoke.mjs"
   },
   "keywords": [],
   "author": "",
@@ -37,6 +41,7 @@
     "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.0.114",
     "drizzle-orm": "^1.0.0-rc.4",
+    "gsap": "^3.15.1",
     "node-pty": "^1.1.0",
     "zod": "^4.6.5"
   }
