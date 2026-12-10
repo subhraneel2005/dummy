@@ -109,6 +109,18 @@ While it is on, whatever you type is done on your screen:
    that contains a newline.
 4. The bubble lists what was filled ("Email: …") and what was skipped.
 
+**Opening apps and several steps.** A request can need more than one screen: "open Spotify and play Diljit Dosanjh".
+Clawd may plan a **launch** step: it names an app, `pii/brain.py` matches the name against your installed `.desktop`
+files (one clear match, else the step is dropped) and the app is started with `gtk-launch` and that file's id only;
+text from the model is never run as a command. A launch **always gets its own card**, in every permission mode. Because
+the app's window is not there yet, the rest of that plan is dropped and Clawd looks again (new screenshot), then searches,
+presses Return (its own card: it may submit) and clicks Play, up to 8 looks in all. Each look is told what was already
+done so it does not repeat it. It works through what is visible, so an app that needs a login or a dialog stops there.
+
+**Permission mode** (the selector under the chat input): *Ask for each step* (a card per step), *Approve the plan*
+(default: one overview card, then Approve all or step by step) or *Auto* (no overview, steps run). No mode removes the
+card of a risky step (submit, Return, Send-like labels) or of an app launch.
+
 Put a full address in the request ("fill the form at https://…"; a bare "example.com" is not recognised) to use
 **Clawd's browser** instead: a window of its
 own (separate logins, no file or camera access) where fields are filled directly, not by clicking.
@@ -127,8 +139,9 @@ own (separate logins, no file or camera access) where fields are filled directly
 - How the screen is controlled: the xdg RemoteDesktop portal (`electron/scripts/remote.py`), which GNOME provides on
   Wayland: no root, no daemon, nothing installed.
 
-Tests: `npm run test:act` (form filling on a local test page, Approve all, and a two-part screen run with stand-ins
-for GNOME's portals; no real details).
+Tests: `npm run test:act` (form filling on a local test page, Approve all, permission modes, opening an app over three
+looks, and a two-part screen run with stand-ins for GNOME's portals; no real details), `npm run test:setup` (the key
+list and model order in the Setup page) and `npm run test:panel` (the permission selector and usage dial).
 
 ## Idle life and reminders
 
@@ -153,7 +166,19 @@ Only what you use often; everything else is in **Settings…**.
 
 ## Settings (Setup window)
 
-- **Brain**: agy, Claude Code or a Gemini API key; model; **Use my notes** (off = the vault is never read); vault folder.
+- **Brain**: agy, Claude Code or Gemini API keys; **Use my notes** (off = the vault is never read); vault folder.
+- **Gemini keys**: add as many as you like, each with a **name**; rename, replace (Update key) or remove one at any time.
+  A key is encrypted with the system keyring and never shown again: the page only gets the name and the last four
+  characters. An older single key became "Default". **Load models** asks Google which chat models that key can use.
+- **Model order**: the models to try, top first. When one is busy (503), out of quota (429), retired (404), slow or
+  unreachable, the next one answers; a bad request (400) is not retried, and a rejected key (401/403) skips its other
+  models. A model that just failed is skipped for 3 minutes, and one request spends at most 75 s across all of them.
+  With no order set, Flash-Lite then Flash is used. Each answer's model is logged (timings only).
+- **Usage dial** (under the chat input): requests today against a limit. Google offers no call that reports the
+  remaining quota, so Clawd **counts on this computer** per model and per day (midnight Pacific is when Gemini's daily
+  quotas restart) and shows the limit Google named the last time it refused a request, else the "Requests per day" you set
+  in Setup. Use of the same key elsewhere is not seen. Tokens are counted too. Only counts are stored
+  (`~/.cache/claude-companion/usage.json`), never text.
 - **Mascot**: walk, play and climb walls; liveliness Calm / Normal / Lively (about once a minute / every 6-12 s /
   every 3-6 s while you use the laptop); react to Claude Code (confetti when a turn ends, waving while Claude waits
   for you); hourly drink-water reminder; put Clawd back in the corner.
