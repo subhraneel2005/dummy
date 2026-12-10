@@ -1052,7 +1052,7 @@ def selftest():
         open(out + "/Desk buddy.md", "w").write("---\naliases: [Clawd pet]\n---\nnotes")
         assert [r for r, _ in pick_notes("describe the clawd pet", load_notes(out))][0] == "Desk buddy.md"
         notes, shown, prompt = build_prompt("is Test Person's number 9000012345?", store, out)
-        global VAULT
+        global VAULT, MIRROR
         VAULT, sources = vault, {}
         open(vault + "/Robot arm notes.md", "w").write("x")
         build_mirror(vault, out + "2", store, sources)
@@ -1208,7 +1208,7 @@ def selftest():
         assert vault_ok(t + "/ok") and not vault_ok("relative/dir") and not vault_ok(t + "/missing")
         assert not vault_ok(t + "/Confidential") and not vault_ok(t + "/Confidential/inner") and not vault_ok(None)
         # a cached note copy is not reused once the configured folder is repointed into Confidential
-        saved, VAULT = VAULT, t + "/link"
+        saved, VAULT, saved_mirror, MIRROR = VAULT, t + "/link", MIRROR, t + "/mirror"  # never the real cache
         os.symlink(t + "/ok", t + "/link")
         try:
             b = Brain.__new__(Brain)
@@ -1223,7 +1223,7 @@ def selftest():
                 pass
             assert b.stamp is None and first[0] == os.path.realpath(t + "/ok")
         finally:
-            VAULT = saved
+            VAULT, MIRROR = saved, saved_mirror
     print("selftest ok")
 
 
