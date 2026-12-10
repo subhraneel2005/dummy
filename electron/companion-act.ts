@@ -39,6 +39,14 @@ export type ActContext = {
 // ---------- approval cards ----------
 
 type Decision = "yes" | "no" | "all";
+
+// How a plan is approved. "manual": a card for every step. "plan": one overview card, then Approve all or step by
+// step. "auto": no overview, steps run by themselves. No mode skips the card of a risky step (submit, Return, Send...).
+export type Permission = "manual" | "plan" | "auto";
+let permission: Permission = "plan";
+export function setPermission(p: unknown) {
+  permission = p === "manual" || p === "auto" ? p : "plan";
+}
 let waiting: { id: string; finish: (d: Decision) => void } | null = null;
 
 // One card. The overview card lists the whole plan: "all" runs it (steps that may submit still ask), "yes" goes
@@ -339,7 +347,8 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     return `Press ${step.name}`;
   };
   let remote: ReturnType<typeof startRemote> | null = null;
-  let all = false; // "Approve all" covers every later pass too
+  const mode = permission; // fixed for this request
+  let all = mode === "auto"; // "Approve all" covers every later pass too
   let waited = 0;
   const finish = (extra: Record<string, unknown> = {}) =>
     log("done", { total: secs(t0), waiting_for_you: (waited / 1000).toFixed(1), done: done.length, skipped: skipped.length, ...extra });
@@ -391,7 +400,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
       }
 
       // ---- one card for the whole pass (unless "Approve all" was given earlier) ----
-      if (!all && steps.length > 1) {
+      if (!all && mode !== "manual" && steps.length > 1) {
         const t = Date.now();
         const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : ""}`).join("\n");
         const head = (plan.say ? plan.say + "\n\n" : "") +

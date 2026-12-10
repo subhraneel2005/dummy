@@ -6,7 +6,7 @@ fieldset { border: 1px solid #ddd6cb; border-radius: 10px; margin: 14px 0; paddi
 legend { font-weight: 600; padding: 0 4px; }
 .choice, .row { display: flex; gap: 10px; align-items: flex-start; margin: 8px 0; }
 .row > span:first-child:not(:has(b)) { min-width: 92px; padding-top: 5px; }
-input[type="password"], input:not([type]) { flex: 1; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cfc6b8; border-radius: 6px; font: inherit; }
+input[type="password"], input[type="text"], input:not([type]) { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #cfc6b8; border-radius: 6px; font: inherit; }
 em { font-style: normal; font-size: 12px; padding: 1px 6px; border-radius: 9px; background: #eee8de; }
 em.ok { background: #dcefdc; color: #24572a; }
 em.bad { background: #f6dcd6; color: #8a2b16; }
@@ -26,3 +26,21 @@ small.path { display: block; font-size: 12px; word-break: break-all; margin-top:
 .keys { border-collapse: collapse; margin: 6px 0 8px; font-size: 13px; }
 .keys td { padding: 2px 14px 2px 0; }
 kbd { background: #f0ebe3; border: 1px solid #ddd6cb; border-radius: 4px; padding: 0 5px; font: 12px ui-monospace, monospace; }
+.key-row { padding: 8px 0; border-bottom: 1px solid #eee8de; }
+.key-row:last-child { border-bottom: 0; }
+.key-head { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; }
+.key-name { font-weight: 600; }
+.key-last4 { font: 12px ui-monospace, monospace; color: #5f5c56; margin-right: auto; }
+.key-inline { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+.key-add { margin-top: 10px; padding-top: 8px; border-top: 1px solid #eee8de; }
+.key-add .row { align-items: center; gap: 8px; }
+.key-row button, .order-row button { padding: 4px 9px; font-size: 12px; }
+.order-list { margin: 8px 0; padding-left: 22px; }
+.order-list li { margin: 4px 0; }
+.order-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.order-model { font-weight: 500; word-break: break-word; }
+.order-key { font-size: 12px; color: #5f5c56; margin-right: auto; }
+.order-add { align-items: center; gap: 8px; flex-wrap: wrap; }
+.order-add select { flex: 1; min-width: 140px; }
+#keys-empty, #order-empty { margin: 6px 0; }
+button:disabled, select:disabled { opacity: 0.55; cursor: default; }

@@ -569,6 +569,83 @@ class GeminiError(RuntimeError):
         self.status, self.detail = status, detail
 
 
+# ---------- usage: counted here (Google has no call that reports the remaining quota of a key) ----------
+USAGE = CACHE + "/usage.json"
+_usage_lock = threading.Lock()
+
+
+def _pacific_day(now=None):
+    """(date, epoch of the next reset): Gemini's daily quotas restart at midnight Pacific time."""
+    import datetime, zoneinfo
+    pt = zoneinfo.ZoneInfo("America/Los_Angeles")
+    t = datetime.datetime.fromtimestamp(now or time.time(), pt)
+    nxt = datetime.datetime.combine(t.date() + datetime.timedelta(days=1), datetime.time(0), pt)
+    return t.date().isoformat(), nxt.timestamp()
+
+
+def _usage_load(now=None):
+    day, reset = _pacific_day(now)
+    try:
+        with open(USAGE, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("limits"), dict):
+            raise ValueError
+    except (OSError, ValueError):
+        data = {"limits": {}}
+    if data.get("day") != day:  # a new day: the counts start again, the limits learned from Google stay
+        data["counts"] = {}
+    data.setdefault("counts", {})
+    data["day"], data["reset_at"] = day, reset
+    return data
+
+
+def _usage_save(data):
+    os.makedirs(CACHE, mode=0o700, exist_ok=True)
+    tmp = f"{USAGE}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, USAGE)
+
+
+def usage_add(name, tokens_in=0, tokens_out=0):
+    """One answered request, for a model (or a backend such as "agy"). Counts only: no text."""
+    with _usage_lock, contextlib.suppress(OSError):
+        data = _usage_load()
+        c = data["counts"].setdefault(name, {"n": 0, "in": 0, "out": 0})
+        c["n"] += 1
+        c["in"] += int(tokens_in or 0)
+        c["out"] += int(tokens_out or 0)
+        _usage_save(data)
+
+
+def usage_limit(model, detail):
+    """A 429's body can say which quota ran out and for how long: keep the daily request limit and the wait."""
+    try:
+        details = json.loads(detail).get("error", {}).get("details", [])
+    except (ValueError, AttributeError):
+        return
+    found = {}
+    for d in details if isinstance(details, list) else []:
+        if not isinstance(d, dict):
+            continue
+        for v in d.get("violations", []) if isinstance(d.get("violations"), list) else []:
+            if isinstance(v, dict) and "PerDay" in str(v.get("quotaId", "")) and str(v.get("quotaValue", "")).isdigit():
+                found["day"] = int(v["quotaValue"])
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(d.get("retryDelay", "")))
+        if m:
+            found["retry"] = float(m[1])
+    if not found:
+        return
+    with _usage_lock, contextlib.suppress(OSError):
+        data = _usage_load()
+        lim = data["limits"].setdefault(model, {})
+        if "day" in found:
+            lim["day"] = found["day"]
+        if "retry" in found:
+            lim["until"] = time.time() + found["retry"]
+        _usage_save(data)
+
+
 def default_chain(key, model=None, task="chat"):
     """[{key, model}, ...] in the order to try. A model picked in Setup goes first; the rest are the fallbacks."""
     first = model or (PLAN_MODEL if task == "plan" else SMALL_MODEL)
@@ -644,13 +721,16 @@ def gemini_call(key, model, parts, task="chat", timeout=None):
         with urllib.request.urlopen(req, timeout=timeout or TURN_TIMEOUT) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
-        detail = e.read()[:2000].decode(errors="replace")
+        detail = e.read()[:4000].decode(errors="replace")
+        if e.code == 429:
+            usage_limit(model, detail)
         raise GeminiError(f"Gemini API {e.code}: {detail[:200]}", e.code, detail)
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
         raise GeminiError(f"Gemini API unreachable ({type(e).__name__})", 0)
     use = data.get("usageMetadata", {})
     log("gemini", task=task, model=model, secs=f"{time.monotonic() - started:.1f}", tokens_in=use.get("promptTokenCount"),
         tokens_out=use.get("candidatesTokenCount"), image=any("inline_data" in p for p in parts))
+    usage_add(model, use.get("promptTokenCount"), use.get("candidatesTokenCount"))
     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
     answer = "".join(p.get("text", "") for p in parts).strip()
     if not answer:
@@ -858,7 +938,12 @@ class Brain:
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
             self.warm()
             try:
-                return self.session.turn(prompt, image, task), attempt
+                out = self.session.turn(prompt, image, task), attempt
+                if self.config["backend"] != "gemini-api":  # the API path counts per model, inside the call
+                    usage_add(self.config["backend"])
+                return out
+            except GeminiError:
+                raise  # every model was tried already: a second round would only repeat the waiting
             except (RuntimeError, ValueError, queue.Empty, OSError):
                 self.drop()
                 if attempt == 2:
@@ -1283,7 +1368,37 @@ def selftest():
         finally:
             VAULT, MIRROR = saved, saved_mirror
     selftest_fallback()
+    selftest_usage()
     print("selftest ok")
+
+
+def selftest_usage():
+    global USAGE
+    saved = USAGE
+    with tempfile.TemporaryDirectory() as t:
+        USAGE = t + "/usage.json"
+        try:
+            usage_add("m1", 10, 5); usage_add("m1", 1, 1); usage_add("agy")
+            d = _usage_load()
+            assert d["counts"]["m1"] == {"n": 2, "in": 11, "out": 6} and d["counts"]["agy"]["n"] == 1, d
+            body = json.dumps({"error": {"details": [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier", "quotaValue": "20"},
+                    {"quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "quotaValue": "5"}]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "3600s"}]}})
+            usage_limit("m1", body)
+            lim = _usage_load()["limits"]["m1"]
+            assert lim["day"] == 20 and 3500 < lim["until"] - time.time() <= 3600, lim  # the daily figure, not the per-minute one
+            usage_limit("m1", "not json"); usage_limit("m1", "{}")  # unreadable bodies change nothing
+            assert _usage_load()["limits"]["m1"]["day"] == 20
+            # a new day clears the counts but keeps what was learned about the limit
+            d = _usage_load(); d["day"] = "2000-01-01"; _usage_save(d)
+            d = _usage_load()
+            assert d["counts"] == {} and d["limits"]["m1"]["day"] == 20, d
+            day, reset = _pacific_day(1_767_225_600)  # 2026-01-01 00:00 UTC = 2025-12-31 16:00 Pacific
+            assert day == "2025-12-31" and reset == 1_767_254_400, (day, reset)  # next midnight Pacific = 08:00 UTC
+        finally:
+            USAGE = saved
 
 
 def selftest_fallback():

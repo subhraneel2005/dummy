@@ -5,9 +5,10 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
-import { abortAct, act, registerAct, screenModeOn, setScreenMode } from "./companion-act.js";
+import { abortAct, act, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
-  hasSecret, isFirstRun, loadSettings, readSecret, saveSecret, saveSettings, type Backend, type Settings,
+  addKey, fetchModels, hasSecret, isFirstRun, listKeys, loadSettings, readKey, readSecret, removeKey, renameKey, saveSecret,
+  saveSettings, updateKey, type Backend, type Settings,
 } from "./companion-settings.js";
 
 const assets = join(import.meta.dirname, "..", "mascot");
@@ -23,6 +24,7 @@ app.setName("desktop-companion");
 app.commandLine.appendSwitch("disable-gpu");
 
 let settings: Settings = loadSettings();
+setPermission(settings.permission);
 let win: BrowserWindow | null = null;
 let setupWin: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -152,7 +154,7 @@ function sendAnchor() {
 }
 // what the page needs to know: how lively to be, whether control-screen mode is on
 function sendPrefs() {
-  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn() });
+  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn(), permission: settings.permission });
 }
 
 function fit(width: number, height: number, open: boolean, form: boolean) {
@@ -307,6 +309,44 @@ function updatePolling() {
 let brainProc: ChildProcessWithoutNullStreams | null = null;
 let pending: ((reply: unknown) => void) | null = null;
 
+// ---------- usage dial: the brain counts requests per model and Pacific day in usage.json (no text in it) ----------
+function nextPacificMidnight(now = Date.now()) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour12: false, hour: "numeric", minute: "numeric", second: "numeric" })
+    .formatToParts(now).map((x) => [x.type, Number(x.value) % 24])) as Record<string, number>;
+  return now + (86400 - (p.hour! * 3600 + p.minute! * 60 + p.second!)) * 1000; // an hour off on the two days a year the clocks change
+}
+
+function readUsage() {
+  type Counts = { n: number; in: number; out: number };
+  let file: { counts?: Record<string, Counts>; limits?: Record<string, { day?: number; until?: number }>; reset_at?: number } = {};
+  try { file = JSON.parse(readFileSync(join(CACHE_DIR, "usage.json"), "utf8")); } catch {}
+  const now = Date.now();
+  const fresh = typeof file.reset_at === "number" && file.reset_at * 1000 > now; // an old day's counts are not today's
+  const counts = fresh ? file.counts ?? {} : {};
+  const api = settings.backend === "gemini-api";
+  const primary = api ? geminiChain()[0]?.model ?? "gemini-flash-lite-latest" : settings.backend;
+  const lim = file.limits?.[primary];
+  return {
+    primary,
+    used: counts[primary]?.n ?? 0,
+    limit: lim?.day ?? (api ? settings.dailyLimit : 0), // what Google reported, else the figure set in Setup
+    learned: Boolean(lim?.day),
+    resetAt: fresh ? file.reset_at! * 1000 : nextPacificMidnight(now),
+    blockedUntil: lim?.until && lim.until * 1000 > now ? lim.until * 1000 : 0,
+    models: Object.entries(counts).map(([name, c]) => ({ name, n: c.n, tokens: c.in + c.out })).sort((a, b) => b.n - a.n).slice(0, 8),
+    api,
+  };
+}
+
+function geminiChain() {
+  const keys = new Map<string, string>();
+  return settings.models.flatMap((m) => {
+    if (!keys.has(m.keyId)) keys.set(m.keyId, readKey(m.keyId));
+    const key = keys.get(m.keyId)!;
+    return key ? [{ key, model: m.model }] : [];
+  });
+}
+
 function brainConfig() {
   return {
     backend: settings.backend,
@@ -315,6 +355,7 @@ function brainConfig() {
     use_notes: settings.useNotes,
     key: settings.backend === "agy" ? "" : readSecret(settings.backend),
     gemini_key: hasSecret("gemini-api") ? readSecret("gemini-api") : "", // voice input, whatever the brain
+    chain: geminiChain(), // the ordered models to try; empty = the brain's own default order
     chat_days: settings.chatDays,
   };
 }
@@ -456,7 +497,20 @@ function speak(text: string) {
   return true;
 }
 
+/** The ordered model list from the page: only keys that exist, plain model names, no repeats, at most 12. */
+function cleanModels(raw: unknown): Settings["models"] {
+  if (!Array.isArray(raw)) return settings.models;
+  const have = new Set(listKeys().map((k) => k.id)), seen = new Set<string>(), out: Settings["models"] = [];
+  for (const m of raw as { keyId?: unknown; model?: unknown }[]) {
+    if (typeof m?.keyId !== "string" || typeof m.model !== "string" || !have.has(m.keyId) || !/^[\w.\-]{1,80}$/.test(m.model)) continue;
+    const id = m.keyId + "/" + m.model;
+    if (!seen.has(id) && out.length < 12) { seen.add(id); out.push({ keyId: m.keyId, model: m.model }); }
+  }
+  return out;
+}
+
 function applySettings(next: Settings) {
+  setPermission(next.permission);
   const waterWas = settings.water && Boolean(waterTimer);
   settings = next;
   if ((settings.water && on) !== waterWas) scheduleWater();
@@ -752,6 +806,15 @@ function registerIpc() {
   onMascot("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
   onMascot("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   handleMascot("companion:speak", () => speak(lastAnswer));
+  // permission mode (under the chat) and the usage dial; both read or set only plain values
+  onMascot("companion:permission", (_event, mode: unknown) => {
+    if (mode !== "manual" && mode !== "plan" && mode !== "auto") return;
+    settings = { ...settings, permission: mode };
+    saveSettings(settings);
+    setPermission(mode);
+    sendPrefs();
+  });
+  handleMascot("companion:usage", () => readUsage());
 
   // setup page: only these calls, and only from the setup window
   const fromSetup = (event: Electron.IpcMainInvokeEvent) => setupWin && event.sender === setupWin.webContents;
@@ -760,6 +823,7 @@ function registerIpc() {
     return {
       settings,
       saved: { claude: hasSecret("claude"), "gemini-api": hasSecret("gemini-api") }, // never the values
+      keys: listKeys(), // names and the last four characters only
       status: await brainStatus(),
       firstRun: isFirstRun(),
       autostart: existsSync(autostartFile),
@@ -783,6 +847,29 @@ function registerIpc() {
         return { ok: true, message: "Clawd is back in the bottom-right corner." };
       default: return { error: "Unknown action." };
     }
+  });
+  // named Gemini keys: the page sends names and ids, a new key goes in once and is never read back
+  ipcMain.handle("setup:keys", async (event, op: unknown, a: unknown, b: unknown) => {
+    if (!fromSetup(event)) return null;
+    let error: string | null = null;
+    let models: unknown;
+    switch (op) {
+      case "add": { const r = addKey(a, b); if ("error" in r) error = r.error; break; }
+      case "rename": error = renameKey(a, b); break;
+      case "update": error = updateKey(a, b); break;
+      case "remove":
+        if (!removeKey(a)) error = "No such key.";
+        else applySettings({ ...settings, models: settings.models.filter((m) => m.keyId !== a) }); // its models leave the order
+        break;
+      case "models": {
+        if (typeof a !== "string") return { error: "No such key." };
+        const r = await fetchModels(a);
+        if ("error" in r) error = r.error; else models = r.models;
+        break;
+      }
+      default: error = "Unknown request.";
+    }
+    return error ? { error } : { ok: true, keys: listKeys(), models, order: settings.models };
   });
   ipcMain.handle("setup:browse", async (event) => {
     if (!fromSetup(event)) return null;
@@ -812,6 +899,9 @@ function registerIpc() {
       pos: settings.pos,
       activity: r.activity === "calm" || r.activity === "lively" ? r.activity : "normal",
       chatDays: [0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
+      models: cleanModels(r.models),
+      permission: settings.permission,
+      dailyLimit: Math.max(0, Math.min(1_000_000, Math.floor(Number(r.dailyLimit)) || 0)),
     });
     const auto = (raw as { autostart?: unknown }).autostart;
     if (typeof auto === "boolean" && auto !== existsSync(autostartFile)) setAutostart(auto);

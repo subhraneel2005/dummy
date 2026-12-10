@@ -29,7 +29,37 @@
     <legend id="key-label">Key</legend>
     <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste here">
     <small id="key-state" class="muted"></small>
-    <label class="row"><span>Model (optional)</span><input id="model" placeholder="default (Gemini: gemini-flash-lite-latest, Claude: haiku)"></label>
+    <label id="model-row" class="row"><span>Model (optional)</span><input id="model" placeholder="default (Gemini: gemini-flash-lite-latest, Claude: haiku)"></label>
+  </fieldset>
+
+  <fieldset id="gemini-keys-box" hidden>
+    <legend>Gemini API keys</legend>
+    <div id="keys-list"></div>
+    <p id="keys-empty" class="muted" hidden>No keys added yet.</p>
+    <div class="key-add">
+      <div class="group-label">Add a key</div>
+      <div class="row">
+        <input id="new-key-name" type="text" autocomplete="off" placeholder="Key name">
+        <input id="new-key-value" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key">
+        <button id="add-key" type="button">Add</button>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset id="model-order-box" hidden>
+    <legend>Model order</legend>
+    <small class="muted">If a model is busy or out of quota, the next one in this list answers.</small>
+    <p id="order-empty" class="muted" hidden>No order set: Clawd uses Flash-Lite, then Flash.</p>
+    <ol id="model-order-list" class="order-list"></ol>
+    <label class="row"><span>Requests per day (optional)</span><input id="dailyLimit" type="number" min="0" max="1000000" step="1" placeholder="0 = unknown"></label>
+    <small class="muted">Only for the usage dial under the chat: Google does not report your remaining quota, so Clawd counts requests on this computer and uses this figure (or the limit Google names when a request is refused). The count resets at midnight Pacific time.</small>
+    <div class="row order-add">
+      <select id="model-select" aria-label="Model to add" disabled>
+        <option value="">Load models from a key first…</option>
+      </select>
+      <span id="model-select-key" class="muted"></span>
+      <button id="add-model" type="button" disabled>Add to order</button>
+    </div>
   </fieldset>
 
   <fieldset>

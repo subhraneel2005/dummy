@@ -72,6 +72,21 @@ async function run() {
       window.companion.actDecide(id, opts.overview ? true : !text.includes("Submit")), 20)); // overview: step by step
   </script>`));
 
+  // the model list a key returns: chat models only, cheap and fast first, aliases ahead of pinned versions
+  {
+    const { chatModel, sortModels } = await import("../dist/companion-settings.js");
+    const G = ["generateContent"];
+    const raw = [
+      { name: "models/gemini-pro-latest", supportedGenerationMethods: G }, { name: "models/gemini-2.5-flash-lite-001", supportedGenerationMethods: G },
+      { name: "models/gemini-flash-latest", supportedGenerationMethods: G }, { name: "models/gemini-flash-lite-latest", supportedGenerationMethods: G },
+      { name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }, { name: "models/gemini-2.5-flash-preview-tts", supportedGenerationMethods: G },
+      { name: "models/gemini-2.5-flash-image", supportedGenerationMethods: G }, { name: "models/gemini-live-2.5-flash", supportedGenerationMethods: G },
+      { name: "models/imagen-4", supportedGenerationMethods: ["predict"] }, { name: "models/gemini-2.5-flash-001", supportedGenerationMethods: G },
+    ];
+    const order = sortModels(raw.flatMap(chatModel)).map((m) => m.name);
+    check("model list keeps chat models, cheap first", JSON.stringify(order) === JSON.stringify(["gemini-flash-lite-latest", "gemini-2.5-flash-lite-001", "gemini-flash-latest", "gemini-2.5-flash-001", "gemini-pro-latest"]), JSON.stringify(order));
+  }
+
   const { act, registerAct } = await import("../dist/companion-act.js");
   const browser = await import("../dist/browser/window.js");
   registerAct(() => mascot);
@@ -137,6 +152,22 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   };
   const cardsOf = (w) => w.webContents.executeJavaScript("window.cards");
   const { fakeSent, fakeStats, fakeHooks, closePageWindow, abortAct, setScreenMode, screenModeOn, secretField } = await import("../dist/companion-act.js");
+
+  // permission modes: "auto" asks nothing except the submit, "manual" has no overview, one card per step
+  {
+    const { setPermission } = await import("../dist/companion-act.js");
+    for (const [mode, want] of [["auto", (c) => c.length === 1 && c[0].includes("Proceed")], ["manual", (c) => c.length === 2 && !c[0].includes("asks again") && c[1].includes("Proceed")]]) {
+      setPermission(mode);
+      const w = await standIn('!text.includes("Proceed")');
+      const r = await act(`fill my name at ${url}continue`, { request: async (msg) => {
+        const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
+        return planVia(JSON.stringify({ say: "ok", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Proceed", "button") }] }), msg.page);
+      }, mascot: () => w });
+      const c = await cardsOf(w);
+      check(`permission "${mode}": cards as expected, the submit still asks and is not sent when denied`, want(c) && browser.pageInfo().title === "Continue form" && r.done.length === 1, JSON.stringify([c, r]));
+    }
+    setPermission("plan");
+  }
 
   // a form's submit button called "Proceed": after Approve all it still gets its own card (checked in the page)
   {

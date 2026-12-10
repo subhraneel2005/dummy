@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld("companion", {
   speak: () => ipcRenderer.invoke("companion:speak"),
   onSpeaking: (handler) => ipcRenderer.on("speaking", (_event, on) => handler(on)),
   stroll: () => ipcRenderer.invoke("companion:stroll"),
+  setPermission: (mode) => ipcRenderer.send("companion:permission", mode),
+  usage: () => ipcRenderer.invoke("companion:usage"),
   reminded: (later) => ipcRenderer.send("companion:reminded", later),
   onRemind: (handler) => ipcRenderer.on("remind", (_event, kind) => handler(kind)),
   act: (text) => ipcRenderer.invoke("companion:act", text),
