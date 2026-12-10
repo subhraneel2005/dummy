@@ -156,16 +156,26 @@ def load_store(required):
 
 def clear(what):
     """Tray actions. "chats": every saved conversation. "cache": the redacted note copy (rebuilt on the next
-    question) and the logs. agy's and Claude Code's sign-in homes are kept: deleting them signs you out."""
+    question), the usage counts and the logs. agy's and Claude Code's sign-in homes are kept: deleting them signs you
+    out. Returns what could not be deleted (a missing target is fine: it is already gone)."""
+    failed = []
+
+    def rm(path, tree=False):
+        try:
+            shutil.rmtree(path) if tree else os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            failed.append(os.path.basename(path))
+
     if what == "chats":
-        shutil.rmtree(CHATS, ignore_errors=True)
+        rm(CHATS, True)
     elif what == "cache":
-        with contextlib.suppress(OSError):
-            os.remove(USAGE)
-        shutil.rmtree(MIRROR, ignore_errors=True)
-        shutil.rmtree(LOGS, ignore_errors=True)
-        with contextlib.suppress(OSError):
-            os.remove(TIMINGS)
+        rm(USAGE)
+        rm(MIRROR, True)
+        rm(LOGS, True)
+        rm(TIMINGS)
+    return failed
 
 
 def history_text(chat):
@@ -1177,8 +1187,9 @@ def serve():
                     brain.drop()
                 elif msg.get("clear") in ("chats", "cache"):
                     with brain.lock:
-                        clear(msg["clear"])
+                        failed = clear(msg["clear"])
                         brain.stamp = None  # the note copy is rebuilt on the next question
+                    print(json.dumps({"cleared": msg["clear"], "failed": failed}), flush=True)
                 elif "question" in msg:
                     print(json.dumps(brain.ask(msg["question"], msg.get("image"), msg.get("chat"), msg.get("ephemeral") is True)), flush=True)
                 elif "history" in msg:
@@ -1188,7 +1199,7 @@ def serve():
                 elif "act" in msg:
                     print(json.dumps(brain.act(msg["act"], msg.get("page"), msg.get("image"), msg.get("done"))), flush=True)
             except Exception as e:
-                if any(f'"{k}"' in line for k in ("question", "transcribe", "act", "history", "chats", "delete_chat")):
+                if any(f'"{k}"' in line for k in ("question", "transcribe", "act", "history", "chats", "delete_chat", "clear")):
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()
@@ -1455,8 +1466,10 @@ def selftest_privacy():
                 json.dump({"id": cid, "turns": [], "starred": starred}, open(f"{CHATS}/{cid}.json", "w"))
             prune_chats(-1)  # "when Clawd quits or sleeps" is the desktop's job: the brain never deletes by age for it
             assert len(os.listdir(CHATS)) == 2
-            clear("cache")
-            assert not os.path.exists(USAGE)
+            assert clear("cache") == [] and not os.path.exists(USAGE)
+            assert clear("cache") == []  # already gone is not a failure
+            shutil.rmtree(CHATS); open(CHATS, "w").write("a file where the chats folder should be")  # cannot be removed as a folder: reported
+            assert clear("chats") == [os.path.basename(CHATS)], clear("chats")
             body = json.dumps({"error": {"code": 503, "message": "This model is\n currently experiencing high demand.", "status": "UNAVAILABLE"}})
             assert _api_reason(body) == "This model is currently experiencing high demand." and _api_reason("<html>secret</html>") == "request failed"
         finally:

@@ -649,21 +649,23 @@ function buildMenu() {
 
 const CHATS_DIR = join(homedir(), ".local", "share", "claude-companion", "chats");
 const CACHE_DIR = join(homedir(), ".cache", "claude-companion");
-function confirmClear(what: "chats" | "cache") {
+// asks, then has the brain delete (in its queue, so after any running question) and reports only what really happened
+async function clearData(what: "chats" | "cache"): Promise<{ ok?: true; message?: string; error?: string }> {
   const opts: Electron.MessageBoxSyncOptions = { type: "question", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0,
     message: what === "chats" ? "Delete all saved chats? This cannot be undone." : "Clear the cache?",
     detail: what === "chats" ? CHATS_DIR + "\nStarred chats are deleted too." : "The redacted copy of your notes (rebuilt on the next question) and the logs. Sign-ins are kept." };
   const r = setupWin ? dialog.showMessageBoxSync(setupWin, opts) : dialog.showMessageBoxSync(opts);
-  if (r !== 1) return false;
-  if (!brainProc) startBrain();
-  send({ clear: what });
+  const noun = what === "chats" ? "chats" : "cache";
+  if (r !== 1) return { ok: true, message: what === "chats" ? "Nothing deleted." : "Nothing cleared." };
+  const res = (await request({ clear: what })) as { failed?: string[]; error?: string };
+  if (res.error || res.failed?.length) return { error: `Could not ${what === "chats" ? "delete" : "clear"} the ${noun}${res.failed?.length ? " (" + res.failed.join(", ") + ")" : ""}: ${res.error ?? "check the folder's permissions"}.` };
   if (what === "chats") {
     chatGen++; // a reply still on its way can no longer bring the deleted chat back
     chatId = null;
     if (busy) resetAfterAnswer = true; // the page cannot take a new chat while it waits: it gets it when the answer is in
     else win?.webContents.send("new-chat");
   }
-  return true;
+  return { ok: true, message: what === "chats" ? "All saved chats deleted." : "Cache cleared." };
 }
 
 // GNOME custom shortcuts (Wayland lets apps grab no global keys): each runs companion.sh with a flag
@@ -908,8 +910,8 @@ function registerIpc() {
       case "install-shortcuts": return installShortcuts();
       case "open-chats": mkdirSync(CHATS_DIR, { recursive: true, mode: 0o700 }); return shell.openPath(CHATS_DIR).then((e) => (e ? { error: e } : { ok: true }));
       case "open-logs": mkdirSync(join(CACHE_DIR, "logs"), { recursive: true, mode: 0o700 }); return shell.openPath(join(CACHE_DIR, "logs")).then((e) => (e ? { error: e } : { ok: true }));
-      case "delete-chats": return confirmClear("chats") ? { ok: true, message: "All saved chats deleted." } : { ok: true, message: "Nothing deleted." };
-      case "clear-cache": return confirmClear("cache") ? { ok: true, message: "Cache cleared." } : { ok: true, message: "Nothing cleared." };
+      case "delete-chats": return clearData("chats");
+      case "clear-cache": return clearData("cache");
       case "free-memory": send({ sleep: true }); return { ok: true, message: "Model stopped; it starts again on the next question." };
       case "restart-brain": stopBrain(); startBrain(); return { ok: true, message: "Brain restarted." };
       case "corner":
