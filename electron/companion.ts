@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
-import { act, registerAct, screenModeOn, setScreenMode } from "./companion-act.js";
+import { abortAct, act, registerAct, screenModeOn, setScreenMode } from "./companion-act.js";
 import {
   hasSecret, isFirstRun, loadSettings, readSecret, saveSecret, saveSettings, type Backend, type Settings,
 } from "./companion-settings.js";
@@ -36,6 +36,12 @@ let files: { path: string; icon: NativeImage }[] = [];
 let shot: string | null = null; // the screenshot waiting to go with the next question (base64 PNG)
 let lastAnswer = "";
 let chatId: string | null = null; // the conversation the next question continues (brain.py keeps it on disk)
+let chatGen = 0; // bumped whenever the selected chat changes: a slower reply can then never undo a newer choice
+const CHAT_ID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/;
+function newChat() {
+  chatGen++;
+  chatId = null;
+}
 let speaker: ReturnType<typeof spawn> | null = null;
 
 function vaultReal() {
@@ -138,7 +144,9 @@ function computeAnchor() {
 }
 function sendAnchor() {
   computeAnchor();
-  win?.webContents.send("anchor", anchor.h, anchor.v);
+  // the work area's height too: the panel never grows taller than the screen (its text areas shrink first)
+  const avail = win ? screen.getDisplayMatching(win.getBounds()).workArea.height : 0;
+  win?.webContents.send("anchor", anchor.h, anchor.v, avail);
 }
 // what the page needs to know: how lively to be, whether control-screen mode is on
 function sendPrefs() {
@@ -291,7 +299,6 @@ function updatePolling() {
 
 let brainProc: ChildProcessWithoutNullStreams | null = null;
 let pending: ((reply: unknown) => void) | null = null;
-let buffered = "";
 
 function brainConfig() {
   return {
@@ -313,12 +320,14 @@ function startBrain() {
   const child = spawn("python3", ["-B", brain, "serve"]);
   brainProc = child;
   child.stderr.resume();
+  let inbox = ""; // this child's own partial output: never mixed with a replacement process's
   child.stdout.on("data", (chunk) => {
-    buffered += chunk;
+    if (brainProc !== child) return; // a stopped brain that is still finishing must not answer the next question
+    inbox += chunk;
     let end;
-    while ((end = buffered.indexOf("\n")) >= 0) {
-      const line = buffered.slice(0, end);
-      buffered = buffered.slice(end + 1);
+    while ((end = inbox.indexOf("\n")) >= 0) {
+      const line = inbox.slice(0, end);
+      inbox = inbox.slice(end + 1);
       let reply: unknown;
       try {
         reply = JSON.parse(line);
@@ -332,7 +341,6 @@ function startBrain() {
   child.on("exit", () => {
     if (brainProc !== child) return;
     brainProc = null;
-    buffered = "";
     pending?.({ error: "The brain stopped. Run: python3 pii/brain.py check" });
     pending = null;
     buildMenu();
@@ -348,24 +356,29 @@ function stopBrain() {
   brainProc = null; // the exit handler then ignores this child
   pending?.({ error: "Companion turned off." });
   pending = null;
-  buffered = "";
   child.stdin.end(); // EOF: brain.py closes the model and the keyring proxy itself
   setTimeout(() => child.exitCode === null && child.kill("SIGTERM"), 5000);
   buildMenu();
 }
 
-// one request at a time (callers hold `busy`); the next reply line answers it
+// The brain answers one request at a time, so requests wait in line here: two at once (the chat list and a
+// question, say) can never share the one `pending` slot and swap answers.
+let queue: Promise<unknown> = Promise.resolve();
 function request(msg: object): Promise<unknown> {
-  if (!brainProc) startBrain();
-  return new Promise((resolve) => {
+  const run = () => new Promise<unknown>((resolve) => {
+    if (!brainProc) startBrain();
     pending = resolve;
     send(msg);
   });
+  const result = queue.then(run, run);
+  queue = result.catch(() => {});
+  return result;
 }
 
+// the pending screenshot goes with this one question; `used` tells the page whether it was consumed
 function ask(question: string): Promise<unknown> {
   const image = shot ? { mime: "image/png", data: shot } : undefined;
-  shot = null; // a screenshot goes with one question only
+  shot = null;
   return request({ question, image, chat: chatId });
 }
 
@@ -451,7 +464,9 @@ function setOn(next: boolean) {
     else createWindow(); // shown on ready-to-show
   } else {
     // Sleep: only the tray stays. The mascot page is destroyed (frees its renderer process),
-    // and the brain, model and keyring proxy end.
+    // and the brain, model and keyring proxy end. A running plan stops, and control mode ends with it.
+    abortAct();
+    void setScreenMode(false);
     win?.destroy();
     if (speaker) speak("");
     stopBrain();
@@ -475,7 +490,7 @@ function buildMenu() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Clawd · ${BACKEND_NAMES[settings.backend]} · ${state}`, enabled: false },
     { label: "Open Clawd", enabled: on, click: openInput },
-    { label: "New chat", enabled: on, click: () => { chatId = null; win?.webContents.send("new-chat"); } },
+    { label: "New chat", enabled: on && !busy, click: () => { newChat(); win?.webContents.send("new-chat"); } },
     { label: "Speak", enabled: on, click: () => sendCommand("speak") },
     { label: "Control screen", type: "checkbox", checked: screenModeOn(), enabled: on, click: (i) => toggleScreenMode(i.checked) },
     { type: "separator" },
@@ -567,9 +582,11 @@ function registerIpc() {
   });
   ipcMain.handle("companion:ask", async (_event, question: unknown) => {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
-    if (busy) return { error: "Still thinking about the last one." };
+    if (busy) return { error: "Still thinking about the last one.", shotUsed: false }; // the screenshot stays pending
     busy = true;
     buildMenu();
+    const hadShot = Boolean(shot);
+    const gen = ++chatGen; // any older chat-history reply still on its way is now stale
     try {
       const reply = (await ask(question)) as { files?: { name: string; path: string }[] };
       files = [];
@@ -583,8 +600,8 @@ function registerIpc() {
         } catch {} // moved or deleted since the answer: no icon for it
       }
       lastAnswer = (reply as { answer?: string }).answer ?? "";
-      chatId = (reply as { chat?: string }).chat ?? chatId;
-      return { ...reply, files: files.map((f) => f.path.split(sep).pop()) };
+      if (gen === chatGen) chatId = (reply as { chat?: string }).chat ?? chatId; // not if the user chose another chat meanwhile
+      return { ...reply, files: files.map((f) => f.path.split(sep).pop()), shotUsed: hadShot };
     } finally {
       busy = false;
       buildMenu();
@@ -625,34 +642,34 @@ function registerIpc() {
   ipcMain.handle("companion:stroll", () => stroll());
   // the conversation to show when the panel opens: the current one, or the newest recent one on disk
   ipcMain.handle("companion:history", async () => {
-    if (busy) return { turns: [] };
-    busy = true;
-    try {
-      const r = (await request({ history: chatId })) as { chat?: string | null; turns?: unknown[] };
-      chatId = r.chat ?? null;
-      return r;
-    } finally {
-      busy = false;
-    }
+    const gen = chatGen;
+    const r = (await request({ history: chatId })) as { chat?: string | null; turns?: unknown[] };
+    if (gen !== chatGen) return { turns: [], stale: true }; // New chat, another chat or a question came first
+    chatId = r.chat ?? null;
+    return r;
   });
-  ipcMain.on("companion:new-chat", () => (chatId = null));
-  // previous chats: list, open one, star (kept forever), delete
-  ipcMain.handle("companion:chats", async () => (busy ? { chats: [] } : request({ chats: true })));
+  ipcMain.on("companion:new-chat", () => newChat());
+  // previous chats: list, open one, star (kept forever), delete. All wait in line behind other brain requests.
+  ipcMain.handle("companion:chats", () => request({ chats: true }));
   ipcMain.handle("companion:open-chat", async (_event, id: unknown) => {
-    if (busy || typeof id !== "string" || !/^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/.test(id)) return { turns: [] };
+    if (busy || typeof id !== "string" || !CHAT_ID.test(id)) return { turns: [] };
+    const gen = ++chatGen;
     chatId = id;
-    return request({ history: id });
+    const r = (await request({ history: id })) as { missing?: boolean };
+    if (gen !== chatGen) return { turns: [], stale: true };
+    if (r.missing) chatId = null; // gone since the list was drawn: never continue (or show) another chat instead
+    return r;
   });
   ipcMain.on("companion:star-chat", (_event, id: unknown, starred: unknown) => {
     if (typeof id !== "string") return;
     if (!brainProc) startBrain();
     send({ star: id, on: starred === true });
   });
-  ipcMain.on("companion:delete-chat", (_event, id: unknown) => {
-    if (typeof id !== "string") return;
-    if (id === chatId) chatId = null;
-    if (!brainProc) startBrain();
-    send({ delete_chat: id });
+  ipcMain.handle("companion:delete-chat", async (_event, id: unknown) => {
+    if (typeof id !== "string" || !CHAT_ID.test(id)) return { ok: false };
+    const r = (await request({ delete_chat: id })) as { deleted?: boolean };
+    if (r.deleted && id === chatId) newChat();
+    return { ok: r.deleted === true };
   });
   // dragging the mascot itself: once the page says a drag started, the window follows the real cursor (read
   // here, so it cannot drift the way page coordinates do while the window moves under them) until the release
@@ -751,7 +768,8 @@ function registerIpc() {
     const t = Date.now();
     busy = true;
     try {
-      const reply = (await ask("Reply with exactly: ready")) as { answer?: string; error?: string };
+      // a one-off: no screenshot, no chat in or out (the pending screenshot stays for the next real question)
+      const reply = (await request({ question: "Reply with exactly: ready", ephemeral: true })) as { answer?: string; error?: string };
       return { ...reply, seconds: (Date.now() - t) / 1000 };
     } finally {
       busy = false;
@@ -781,6 +799,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
+    abortAct();
+    void setScreenMode(false);
     stopWatch?.();
     if (speaker) speak("");
     stopBrain();

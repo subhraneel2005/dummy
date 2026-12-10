@@ -24,11 +24,15 @@ window.companion.onActCard((id, text, opts) => {
   bubble.hidden = true; // room for the card
   actText.textContent = text; // textContent: model text is never run as HTML
   actShownAt = Date.now();
+  actYes.disabled = actAll.disabled = true; // visibly off for the first 0.6 s, so it is clear why a click does nothing
+  setTimeout(() => (actYes.disabled = actAll.disabled = false), 600);
   Mascot.set(art, "listen");
 });
 
 function decide(yes) { // true, false or "all"
-  if (!actId || Date.now() - actShownAt < 600) return; // a stray double-click must not approve the next card
+  if (!actId) return;
+  // a stray double-click must not approve the next card; Deny and Cancel always work at once
+  if (yes !== false && Date.now() - actShownAt < 600) return;
   window.companion.actDecide(actId, yes);
   actId = null;
   actBox.hidden = true;
@@ -63,7 +67,6 @@ async function doIt() {
     setTimeout(() => art.dataset.state === "sad" && rest(), 4000);
     return;
   }
-  input.value = "";
   speak([r.say, r.done.length ? "**Done**\n- " + r.done.join("\n- ") : "Nothing done.",
     r.skipped.length ? "**Skipped**\n- " + r.skipped.join("\n- ") : ""].filter(Boolean).join("\n\n"));
 }

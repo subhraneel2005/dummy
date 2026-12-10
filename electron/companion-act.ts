@@ -73,6 +73,14 @@ export function cancelAct() {
   waiting?.finish("no");
 }
 
+// Sleep or Quit: the running plan must not do anything more, even after "Approve all" (no card is waiting then).
+// Every effect checks the generation it started under.
+let actGen = 0;
+export function abortAct() {
+  actGen++;
+  waiting?.finish("no");
+}
+
 // ---------- Clawd's browser: dummy's embedded browser, hosted in a window of its own ----------
 
 let pageWin: BrowserWindow | null = null;
@@ -141,16 +149,28 @@ export function secretField(info: { type: string; hint: string }) {
 
 const SUBMITS = /submit|send|pay|buy|order|sign ?up|register|confirm|place|apply|save|post|delete/i;
 
+// runs in the page with `this` = the element: does clicking it submit a form, whatever its label says?
+// (a <button> inside a form submits by default; so do input[type=submit|image])
+const SUBMIT_CHECK = `function () {
+  const t = String(this.type || "").toLowerCase();
+  if (this.tagName === "INPUT") return t === "submit" || t === "image";
+  return this.tagName === "BUTTON" && t === "submit" && Boolean(this.form);
+}`;
+
 // ---------- screen control helper (electron/scripts/remote.py) ----------
 
 // tests only (scripts/companion-act-smoke.mjs): stand-ins for GNOME's screenshot and remote-control portals
 const FAKE_SCREEN = process.env.COMPANION_FAKE_SCREEN === "1";
 export const fakeSent: object[] = [];
+export const fakeStats = { starts: 0, closes: 0 };
+export const fakeHooks: { onSend?: (msg: object) => void } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
-    return { ready: Promise.resolve({ ready: true } as { ok?: true; ready?: true; error?: string }),
-      send: async (msg: object) => (fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }), close: () => onExit?.() };
+    fakeStats.starts++;
+    return { ready: new Promise<{ ok?: true; ready?: true; error?: string }>((r) => setTimeout(() => r({ ready: true }), 60)), // like GNOME's dialog: not instant
+      send: async (msg: object) => (fakeHooks.onSend?.(msg), fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }),
+      close: () => { fakeStats.closes++; onExit?.(); } };
   }
   const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
   proc.on("exit", () => onExit?.());
@@ -180,6 +200,8 @@ function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
       if (err || !path) return reject(new Error("Screenshot failed or was refused."));
       try {
         resolve(readFileSync(path).toString("base64"));
+      } catch (e) {
+        reject(new Error("Could not read the screenshot: " + (e as Error).message)); // never leave the caller waiting
       } finally {
         try { unlinkSync(path); } catch {}
       }
@@ -192,9 +214,17 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 // (or the user stops sharing from the top bar). Meanwhile every request acts on the screen. ----------
 let screenSession: ReturnType<typeof startRemote> | null = null;
 let onScreenEnded: (() => void) | null = null;
+// Starting waits for GNOME's dialog, so two quick requests must share one start (never two helpers), and "off"
+// while it is starting closes the helper as soon as it is ready.
+let screenStarting: Promise<{ on: boolean; error?: string }> | null = null;
+let stopAfterStart = false;
 
 export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ on: boolean; error?: string }> {
   if (!on) {
+    if (screenStarting) {
+      stopAfterStart = true;
+      await screenStarting; // closes the helper itself when it sees the flag
+    }
     const s = screenSession;
     screenSession = null;
     s?.close();
@@ -202,23 +232,31 @@ export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ 
     return { on: false };
   }
   if (screenSession) return { on: true };
+  if (screenStarting) return screenStarting;
+  stopAfterStart = false;
   const t = Date.now();
-  const s = startRemote(() => {
-    if (screenSession !== s) return;
-    screenSession = null; // stopped from GNOME's top bar, or the helper died
-    log("screen-mode", { on: false, reason: "ended" });
-    onScreenEnded?.();
-  });
-  const r = await s.ready.catch((e: Error) => ({ error: e.message }));
-  if (r.error) {
-    s.close();
-    log("screen-mode", { on: false, error: true, secs: secs(t) });
-    return { on: false, error: r.error };
-  }
-  screenSession = s;
-  onScreenEnded = ended ?? null;
-  log("screen-mode", { on: true, secs: secs(t) });
-  return { on: true };
+  const start = (async (): Promise<{ on: boolean; error?: string }> => {
+    const s = startRemote(() => {
+      if (screenSession !== s) return;
+      screenSession = null; // stopped from GNOME's top bar, or the helper died
+      log("screen-mode", { on: false, reason: "ended" });
+      onScreenEnded?.();
+    });
+    const r = await s.ready.catch((e: Error) => ({ error: e.message }));
+    if (r.error || stopAfterStart) {
+      s.close();
+      log("screen-mode", { on: false, error: Boolean(r.error), secs: secs(t) });
+      return r.error ? { on: false, error: r.error } : { on: false };
+    }
+    screenSession = s;
+    onScreenEnded = ended ?? null;
+    log("screen-mode", { on: true, secs: secs(t) });
+    return { on: true };
+  })();
+  screenStarting = start;
+  const clear = () => { if (screenStarting === start) screenStarting = null; };
+  start.then(clear, clear);
+  return start;
 }
 export const screenModeOn = () => Boolean(screenSession);
 
@@ -241,8 +279,17 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
   const filled: string[] = []; // screen: field labels already filled, so later passes do not repeat them
   const says: string[] = [];
   const label = (ref?: number) => fields.find((f) => f.ref === ref)?.name || `element ${ref}`;
-  // anything that may submit, send or pay always gets its own card, even after "Approve all"
-  const risky = (step: Step) => step.do === "click" && SUBMITS.test(onPage ? label(step.ref) : step.what ?? "");
+  // Anything that may submit, send or pay always gets its own card, even after "Approve all": a click on a form's
+  // submit control (checked in the page, not by its label), a click whose label says so, Return or Enter, and typed
+  // text that contains a newline (which presses Return).
+  const submitRefs = new Set<number>();
+  const risky = (step: Step) =>
+    (step.do === "click" && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
+    (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "")) ||
+    (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
+  const gen = actGen; // an abort (Sleep, Quit) changes it: nothing more is done after that
+  const gone = () => gen !== actGen;
+  let hidden = false; // the mascot is hidden while it acts on the screen; always shown again at the end
   const describe = (step: Step) => {
     if (step.do === "fill") return `Fill “${label(step.ref)}” with “${step.value}”`;
     if (step.do === "click" && onPage) return `Click “${label(step.ref)}” on the page`;
@@ -286,10 +333,19 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         if (pass) break;
         return { error: plan.error };
       }
+      if (gone()) break;
       if (plan.say) says.push(plan.say);
       skipped.push(...(plan.skipped ?? []));
       const steps = plan.actions ?? [];
       if (!steps.length) break;
+      if (onPage) { // which clicks submit a form, whatever they are called
+        for (const s of steps) {
+          if (s.do !== "click" || s.ref === undefined) continue;
+          try {
+            if (await browser.callRef<boolean>(s.ref, SUBMIT_CHECK)) submitRefs.add(s.ref);
+          } catch {} // a detached element: the label check still applies
+        }
+      }
 
       // ---- one card for the whole pass (unless "Approve all" was given earlier) ----
       if (!all && steps.length > 1) {
@@ -307,14 +363,23 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
 
       // ---- run it ----
       let clicked = false; // on the screen, typing goes only into what one of our clicks just focused
-      let hidden = false;
       let stop = false;
       for (const step of steps) {
+        if (gone()) {
+          skipped.push("Stopped: Clawd went to sleep.");
+          stop = true;
+          break;
+        }
         const card = describe(step) + (risky(step) ? "\n⚠ This may submit or send." : "");
         if (onPage && step.do === "fill") {
-          const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
-          if (secretField(info)) {
-            skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+          try {
+            const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
+            if (secretField(info)) {
+              skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+              continue;
+            }
+          } catch (e) {
+            skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
             continue;
           }
         }
@@ -334,16 +399,26 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
             break;
           }
         }
+        if (gone()) { // Sleep while a card was open or an earlier step ran
+          skipped.push("Stopped: Clawd went to sleep.");
+          stop = true;
+          break;
+        }
         const tStep = Date.now();
         if (onPage) {
-          if (step.do === "click") await browser.clickRef(step.ref!);
-          else {
-            const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
-            if (r === "type") await browser.typeRef(step.ref!, step.value!);
-            else if (r) {
-              skipped.push(`“${label(step.ref)}”: ${r}`);
-              continue;
+          try {
+            if (step.do === "click") await browser.clickRef(step.ref!);
+            else {
+              const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
+              if (r === "type") await browser.typeRef(step.ref!, step.value!);
+              else if (r) {
+                skipped.push(`“${label(step.ref)}”: ${r}`);
+                continue;
+              }
             }
+          } catch (e) { // a page-side error is a skipped field, not a filled one
+            skipped.push(`“${label(step.ref)}”: ${(e as Error).message}`);
+            continue;
           }
         } else {
           if (!remote) {
@@ -358,7 +433,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           }
           const msg = step.do === "click" ? { click: [step.x, step.y] } : step.do === "type" ? { type: step.text }
             : step.do === "scroll" ? { scroll: [step.x, step.y, step.amount ?? 5] } : { key: step.name };
-          const r = await remote.send(msg);
+          const r = await remote.send(msg).catch((e: Error) => ({ error: e.message })); // the helper may have exited
           if (r.error) {
             skipped.push(`${card}: ${r.error}`);
             stop = true;
@@ -376,9 +451,14 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         } else if (step.do !== "scroll") done.push(card);
       }
       if (hidden) ctx.mascot()?.showInactive();
+      hidden = false;
       if (stop || onPage || !plan.more) break;
     }
   } finally {
+    if (hidden) {
+      const m = ctx.mascot();
+      if (m && !m.isDestroyed()) m.showInactive(); // also when a step threw
+    }
     if (remote !== screenSession) remote?.close(); // the mode's session stays open
     finish();
   }

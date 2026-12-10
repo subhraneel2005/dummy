@@ -3,11 +3,13 @@
 :root {
   --bg: #262624; --bg-2: #1f1e1d; --line: #3d3b37; --text: #f3f1ea; --muted: #a6a39a; --accent: #d97757;
   --accent-2: #c6613f; --user: #3a332e; --code: #1a1918; --shadow: 0 8px 24px rgba(0, 0, 0, .38);
+  /* buttons with white text: 5.4:1 normally, 6.9:1 hovered (the lighter accent is for lines and icons only) */
+  --btn: #b5482b; --btn-hover: #9c3a1a; --error: #e0806b;
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) {
   :root { --bg: #faf9f5; --bg-2: #f0eee6; --line: #e1ddd2; --text: #1f1e1d; --muted: #6f6b62; --user: #efe6dc;
-    --code: #efece4; --shadow: 0 8px 24px rgba(40, 30, 20, .18); color-scheme: light; }
+    --code: #efece4; --shadow: 0 8px 24px rgba(40, 30, 20, .18); --error: #b3261e; color-scheme: light; }
 }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
 body { font: 13.5px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); }
@@ -16,7 +18,7 @@ button { font: inherit; color: inherit; }
 svg { display: block; }
 
 /* the measured box: anchored to the corner the mascot sits in */
-#stage { position: absolute; display: flex; flex-direction: column; gap: 6px; padding: 14px 10px 8px; box-sizing: border-box; }
+#stage { max-height: var(--avail, 100vh); position: absolute; display: flex; flex-direction: column; gap: 6px; padding: 14px 10px 8px; box-sizing: border-box; }
 body[data-h="right"] #stage { right: 0; align-items: flex-end; }
 body[data-h="left"] #stage { left: 0; align-items: flex-start; }
 body[data-v="bottom"] #stage { bottom: 0; }
@@ -85,7 +87,7 @@ body.busy .dot { background: var(--accent); }
 .msg.user { align-self: flex-end; max-width: 85%; background: var(--user); padding: 6px 11px; border-radius: 14px 14px 4px 14px; white-space: pre-wrap; }
 .msg.bot { align-self: stretch; }
 .msg.bot.status { color: var(--muted); white-space: pre-wrap; }
-.msg.bot.error { color: #e0806b; white-space: pre-wrap; }
+.msg.bot.error { color: var(--error); white-space: pre-wrap; }
 .msg.bot.old { opacity: .85; }
 
 /* thinking: three dots, alive only while they are on screen */
@@ -130,8 +132,9 @@ body.busy .dot { background: var(--accent); }
 
 .chip { background: transparent; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; cursor: pointer; font-size: 12.5px; color: var(--muted); transition: border-color .15s, color .15s; }
 .chip:hover { color: var(--text); border-color: var(--muted); }
-.chip.accent { background: var(--accent); border-color: var(--accent); color: #fff; }
-.chip.accent:hover { background: var(--accent-2); }
+.chip.accent { background: var(--btn); border-color: var(--btn); color: #fff; }
+.chip.accent:hover { background: var(--btn-hover); border-color: var(--btn-hover); }
+.chip:disabled { opacity: .55; cursor: default; }
 
 /* ---------- reminder and approval cards ---------- */
 .card { margin: 10px 12px 0; padding: 10px 12px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 12px; }
@@ -148,14 +151,14 @@ body.busy .dot { background: var(--accent); }
 .composer:focus-within { border-color: var(--accent); }
 #input { flex: 1; resize: none; border: 0; outline: 0; background: transparent; color: inherit; font: inherit; padding: 4px 0; field-sizing: content; min-height: 21px; max-height: 110px; overflow-y: auto; }
 #input::placeholder { color: var(--muted); }
-.send { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--accent); color: #fff; cursor: pointer; transition: opacity .15s, transform .1s; }
-.send:hover { background: var(--accent-2); }
+.send { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--btn); color: #fff; cursor: pointer; transition: opacity .15s, transform .1s; }
+.send:hover { background: var(--btn-hover); }
 .send:active { transform: scale(.94); }
 .send:disabled { opacity: .35; cursor: default; }
 .tools { display: flex; gap: 4px; align-items: center; margin-top: 7px; }
 .tool { display: flex; align-items: center; gap: 5px; background: none; border: 0; border-radius: 8px; padding: 4px 8px; cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .tool:hover { background: var(--bg-2); color: var(--text); }
-.tool.live, .tool[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.tool.live, .tool[aria-pressed="true"] { background: var(--btn); color: #fff; }
 #mascot { touch-action: none; }
 #mascot.dragging { cursor: grabbing; }
 .tool svg { width: 14px; height: 14px; }
@@ -169,3 +172,12 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
   #art { transition: none; }
   #mascot, .chip, .send { transition: none; }
 }
+
+/* never taller than the screen's work area (main sends it as --avail): the conversation and the approval text
+   shrink first, so the header, the buttons and the mascot always stay visible */
+#panel { max-height: calc(var(--avail, 100vh) - 150px); }
+#head, #form, #remind { flex: none; }
+#log, #chats { flex: 1 1 auto; min-height: 48px; }
+#act { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#act .card-label, #act .card-buttons { flex: none; }
+#act-text { flex: 1 1 auto; min-height: 40px; }

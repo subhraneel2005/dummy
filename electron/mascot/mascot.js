@@ -82,9 +82,10 @@ function fitWindow() {
   });
 }
 new ResizeObserver(fitWindow).observe(stage);
-window.companion.onAnchor((h, v) => {
+window.companion.onAnchor((h, v, avail) => {
   document.body.dataset.h = h;
   document.body.dataset.v = v;
+  if (avail > 0) document.documentElement.style.setProperty("--avail", avail + "px"); // the panel's height limit
   fitWindow();
 });
 
@@ -119,11 +120,13 @@ function updateEmpty() {
 }
 // the finished answer moves up into the history; the bubble is reused for the next one
 function archive() {
-  if (bubble.hidden || !bubble.classList.contains("answer")) return;
+  if (bubble.hidden || !bubble.classList.contains("answer") || !bubble.firstChild) return;
   const old = document.createElement("div");
   old.className = "msg bot old";
   old.append(...bubble.childNodes); // moved, not copied: links keep their click handlers
   log.insertBefore(old, bubble);
+  bubble.hidden = true; // the bubble is free again; a notice or the next answer starts in it
+  bubble.className = "msg bot";
 }
 function addUser(text) {
   const el = document.createElement("div");
@@ -133,10 +136,16 @@ function addUser(text) {
   updateEmpty();
 }
 // the saved conversation (brain.py keeps chats in ~/.local/share/claude-companion/chats)
+// "draft": New chat was clicked and nothing sent yet. Reopening the panel then shows an empty chat instead of
+// restoring the latest one. "historyEpoch" changes on New or opening a chat, so a history reply that was already
+// on its way is dropped.
+let draft = false;
+let historyEpoch = 0;
 async function loadHistory() {
-  if (busy || log.querySelector(".msg.user")) return;
+  if (busy || draft || log.querySelector(".msg.user")) return;
+  const epoch = historyEpoch;
   const r = await window.companion.history();
-  if (form.hidden || busy || log.querySelector(".msg.user")) return;
+  if (r.stale || epoch !== historyEpoch || draft || form.hidden || busy || log.querySelector(".msg.user")) return;
   currentChat = r.chat ?? null;
   renderTurns(r.turns);
   scrollDown();
@@ -175,7 +184,7 @@ function toggle() {
   touch();
   if (form.hidden || panel.classList.contains("leaving")) {
     cancelFade();
-    art.classList.remove("climb-left", "climb-right"); // the window snaps back down to the floor
+    cancelClimb(); // the window snaps back down to the floor: no look-around or climb-down after that
     setOpen(true);
     input.focus();
     scrollDown();
@@ -194,6 +203,7 @@ function toggle() {
 // a short line in the bubble: kind is "status" (muted) or "error"
 function say(text, kind = "status") {
   if (form.hidden) setOpen(true);
+  archive(); // a finished answer is kept in the history, not overwritten by a notice
   typing++;
   bubble.hidden = false;
   bubble.className = "msg bot " + kind;
@@ -302,7 +312,13 @@ window.companion.onCommand((cmd) => {
   if (cmd === "screenshot") shotBtn.click();
 });
 window.companion.onNotice((text) => say(text, "error"));
-window.companion.onNewChat(() => !busy && clearChat());
+window.companion.onNewChat(() => {
+  if (busy) return;
+  draft = true;
+  historyEpoch++;
+  currentChat = null;
+  clearChat();
+});
 
 // control-screen mode: while on, Enter acts on the screen (like Do it), with a fresh screenshot each time
 let prefs = { activity: "normal", climb: true, screen: false };
@@ -312,16 +328,24 @@ window.companion.onPrefs((p) => {
   controlBtn.setAttribute("aria-pressed", String(prefs.screen));
   input.placeholder = prefs.screen ? "Tell me what to do on your screen…" : "Ask anything…";
 });
+let controlBusy = false; // GNOME's dialog can take a while: a second click must not start a second request
 controlBtn.addEventListener("click", async () => {
-  if (busy) return;
+  if (busy || controlBusy) return;
   if (!prefs.screen && !localStorage.getItem("doWarned")) {
     localStorage.setItem("doWarned", "1");
     return say("Heads-up: in control mode every request sends a screenshot of your whole screen to the model, as it is " +
       "(personal details on screen are not hidden). You still see the whole plan first. Click Control again to turn it on.");
   }
+  controlBusy = true;
+  controlBtn.disabled = true;
   say(prefs.screen ? "Turning control mode off…" : "GNOME will ask you to allow remote control: turn on “Allow remote interaction” and click Share.");
-  const onNow = await window.companion.screenMode(!prefs.screen);
-  say(onNow ? "Control mode is on: tell me what to do on the screen." : "Control mode is off.");
+  try {
+    const onNow = await window.companion.screenMode(!prefs.screen);
+    say(onNow ? "Control mode is on: tell me what to do on the screen." : "Control mode is off.");
+  } finally {
+    controlBusy = false;
+    controlBtn.disabled = false;
+  }
 });
 
 // drag Clawd itself to move it (a press that moves more than 4 px is a drag, not a click)
@@ -413,14 +437,19 @@ async function listChats() {
     del.className = "icon";
     del.textContent = "🗑";
     del.title = "Delete this chat (click twice)";
-    del.addEventListener("click", () => {
+    del.addEventListener("click", async () => {
       if (!del.classList.contains("armed")) { // a second click within 3 s confirms
         del.classList.add("armed");
         del.textContent = "Delete?";
         return setTimeout(() => { del.classList.remove("armed"); del.textContent = "🗑"; }, 3000);
       }
-      window.companion.deleteChat(c.id);
-      if (c.id === currentChat) { currentChat = null; clearChat(); }
+      const r = await window.companion.deleteChat(c.id);
+      if (!r.ok) { // the file could not be removed: keep the row, say so
+        del.classList.remove("armed");
+        del.textContent = "Failed";
+        return setTimeout(() => (del.textContent = "🗑"), 2500);
+      }
+      if (c.id === currentChat) { currentChat = null; draft = true; historyEpoch++; clearChat(); }
       row.remove();
       if (!chatList.children.length) chatList.append(Object.assign(document.createElement("div"), { className: "chat-empty", textContent: "No saved chats." }));
     });
@@ -441,8 +470,17 @@ function renderTurns(turns) {
 }
 async function openChat(id) {
   if (busy) return;
-  clearChat();
+  historyEpoch++;
+  const epoch = historyEpoch;
   const r = await window.companion.openChat(id);
+  if (r.stale || epoch !== historyEpoch) return;
+  if (r.missing) { // deleted since the list was drawn: say so and redraw; never show another chat in its place
+    await listChats();
+    chatList.prepend(Object.assign(document.createElement("div"), { className: "chat-empty", textContent: "That chat no longer exists." }));
+    return;
+  }
+  clearChat();
+  draft = false;
   currentChat = r.chat ?? id;
   renderTurns(r.turns);
   showChats(false);
@@ -453,6 +491,8 @@ chatsBtn.addEventListener("click", () => !busy && showChats(chatsBox.hidden));
 $("new").addEventListener("click", () => {
   if (busy) return;
   window.companion.newChat();
+  draft = true;
+  historyEpoch++;
   currentChat = null;
   showChats(false);
   clearChat();
@@ -496,6 +536,12 @@ const MOVES = ["look-around", "sway", "hop", "juggle", "stretch", "sweep", "cond
   "kick", "pushups", "juggle", "dribble"];
 const free = () => !busy && panel.hidden && art.dataset.state === "idle";
 let walkingUntil = 0;
+let climbTimers = [];
+function cancelClimb() {
+  climbTimers.forEach(clearTimeout);
+  climbTimers = [];
+  art.classList.remove("climb-left", "climb-right");
+}
 async function stroll() {
   const walk = await window.companion.stroll(); // null when walking is off or there is no room
   if (!walk || !free()) return false;
@@ -503,9 +549,12 @@ async function stroll() {
   if (walk.climb) { // up the screen edge, a look around up there, and back down
     art.classList.add("climb-" + walk.climb);
     Mascot.play(art, "climb-up", walk.up);
-    setTimeout(() => Mascot.play(art, "look-around", walk.hang), walk.up);
-    setTimeout(() => Mascot.play(art, "climb-down", walk.down), walk.up + walk.hang);
-    setTimeout(() => art.classList.remove("climb-" + walk.climb), walk.ms);
+    // kept, so opening the panel can cancel them (the window is put back on the floor then)
+    climbTimers = [
+      setTimeout(() => Mascot.play(art, "look-around", walk.hang), walk.up),
+      setTimeout(() => Mascot.play(art, "climb-down", walk.down), walk.up + walk.hang),
+      setTimeout(() => art.classList.remove("climb-" + walk.climb), walk.ms),
+    ];
     return true;
   }
   Mascot.play(art, "walk-" + walk.dir, walk.ms);
@@ -561,9 +610,9 @@ form.addEventListener("submit", async (e) => {
   Mascot.set(art, "work"); // Clawd at its laptop while it works on your request
   showFiles([]);
   actions.hidden = true;
-  shotChip.hidden = true; // the screenshot goes with this question
   thinking();
   const reply = await window.companion.ask(question);
+  if (reply.shotUsed) shotChip.hidden = true; // only once main has taken it: a rejected question keeps its attachment visible
   setBusy(false);
   lastUse = Date.now();
   if (reply.error) {
@@ -574,6 +623,7 @@ form.addEventListener("submit", async (e) => {
     return;
   }
   currentChat = reply.chat ?? currentChat;
+  draft = false; // a chat exists now
   const missing = reply.missing?.length ? `\n\n*Not in your details file: ${reply.missing.join(", ")}*` : "";
   showFiles(reply.files ?? []);
   actions.hidden = false;
@@ -613,26 +663,39 @@ $("shot-x").addEventListener("click", () => {
 
 // ---------- voice: record, Gemini writes it down, then it is asked like a typed question ----------
 let recorder = null;
+let micStarting = false; // reserved before the microphone is asked for: a second click cannot start a second recorder
 micBtn.addEventListener("click", async () => {
-  if (busy && !recorder) return;
+  if (micStarting || (busy && !recorder)) return;
   touch();
   if (recorder) return recorder.stop();
+  micStarting = true;
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
+    micStarting = false;
     return say("No microphone available (or access was refused).", "error");
   }
   const chunks = [];
-  recorder = new MediaRecorder(stream);
-  const stopTimer = setTimeout(() => recorder?.stop(), 60000); // at most a minute
-  recorder.ondataavailable = (e) => chunks.push(e.data);
-  recorder.onstop = async () => {
+  let rec;
+  try {
+    rec = new MediaRecorder(stream);
+  } catch {
+    stream.getTracks().forEach((t) => t.stop()); // never leave an acquired microphone open
+    micStarting = false;
+    return say("Could not start recording.", "error");
+  }
+  recorder = rec;
+  micStarting = false;
+  const stopTimer = setTimeout(() => rec.state !== "inactive" && rec.stop(), 60000); // at most a minute: this recorder's own
+  rec.ondataavailable = (e) => chunks.push(e.data);
+  rec.onstop = async () => {
     clearTimeout(stopTimer);
     stream.getTracks().forEach((t) => t.stop());
-    recorder = null;
+    if (recorder === rec) recorder = null;
     micBtn.classList.remove("live");
     micBtn.querySelector("span").textContent = "Speak";
+    const draftBefore = input.value; // the composer stays editable while the recording is written down
     setBusy(true);
     Mascot.set(art, "think");
     thinking("Listening back");
@@ -645,11 +708,15 @@ micBtn.addEventListener("click", async () => {
     setBusy(false);
     rest();
     if (r.error) return say(r.error, "error");
-    if (!r.text?.trim()) return say("I didn't hear anything.");
-    input.value = r.text.trim();
+    const heard = r.text?.trim();
+    if (!heard) return say("I didn't hear anything.");
+    if (input.value !== draftBefore) { // the user typed meanwhile: never replace or send their draft
+      return say(`I heard: “${heard}”\n\nYour typed text was left as it is.`);
+    }
+    input.value = heard;
     form.requestSubmit();
   };
-  recorder.start();
+  rec.start();
   micBtn.classList.add("live");
   micBtn.querySelector("span").textContent = "Stop";
   Mascot.set(art, "listen");

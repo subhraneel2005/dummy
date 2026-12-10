@@ -409,12 +409,17 @@ export class CdpSession {
   async callOn<T>(backendNodeId: number, functionDeclaration: string, args: unknown[] = []): Promise<T> {
     const { object } = await this.#send<{ object: { objectId: string } }>(DOM_DOMAIN, "resolveNode", { backendNodeId })
     try {
-      const { result } = await this.#send<{ result: { value: T } }>(RUNTIME_DOMAIN, "callFunctionOn", {
+      const { result, exceptionDetails } = await this.#send<{
+        result: { value: T }
+        exceptionDetails?: { text?: string; exception?: { description?: string } }
+      }>(RUNTIME_DOMAIN, "callFunctionOn", {
         objectId: object.objectId,
         functionDeclaration,
         arguments: args.map((value) => ({ value })),
         returnByValue: true,
       })
+      // a page-side exception (for example a value setter that throws) must not look like success
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description?.split("\n")[0] ?? exceptionDetails.text ?? "the page function failed")
       return result.value
     } finally {
       await this.#send(RUNTIME_DOMAIN, "releaseObject", { objectId: object.objectId })

@@ -1,5 +1,6 @@
 /**
- * Form-filling smoke test: `npm run build && npx electron scripts/companion-act-smoke.mjs`
+ * Form-filling smoke test: run it with `npm run test:act` (it sets COMPANION_FAKE_SCREEN=1, and this file also
+ * refuses to start the screen scenarios without it, so a test can never click the real desktop).
  *
  * Runs the real "Do it" path (companion-act.ts) on a local test form, with a hand-written model plan pushed
  * through brain.py's real check_plan + fill code and a fake details store (no real personal data). A stand-in
@@ -11,6 +12,10 @@ import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
+// The screen scenarios must use the stand-ins for GNOME's portals: with the real ones, the auto-approving stand-in
+// mascot below would click and type on the real desktop. Set before companion-act.js is imported.
+process.env.COMPANION_FAKE_SCREEN = "1";
+
 app.on("window-all-closed", () => {});
 const here = import.meta.dirname;
 const FORM = `<!doctype html><title>Test form</title>
@@ -21,6 +26,11 @@ const FORM = `<!doctype html><title>Test form</title>
   <label>Password <input id="pw" type="password"></label>
   <button>Submit</button>
 </form>`;
+const CONTINUE_FORM = `<!doctype html><title>Continue form</title>
+<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
+  <label>Full name <input id="name"></label>
+  <button>Continue</button>
+</form>`; // a submit button whose label does not look like one
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03" }; // fake
 
 const failures = [];
@@ -30,7 +40,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((_q, r) => r.end(FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -87,6 +97,38 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   check("approve all: no card per fill, the submit still asked", cards.length === 2 && cards[1].includes("Submit"), JSON.stringify(cards));
   check("approve all: fills done, submit not run", r2.done.length === 3 && browser.pageInfo().title === "Test form", JSON.stringify(r2));
 
+
+  // ---- helpers for the scenarios below ----
+  const planVia = (raw, page) => { // a hand-written model plan through brain.py's real check_plan
+    const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(here, "..", "..", "pii"))}); import brain
+d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"], d["page"])))`;
+    return JSON.parse(execFileSync("python3", ["-I", "-c", py], { input: JSON.stringify({ raw, store: STORE, page: page ?? null }) }));
+  };
+  // a stand-in mascot page: the overview card is answered "all"; other cards by `rule` (a JS expression using `text`)
+  const standIn = async (rule) => {
+    const w = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
+    await w.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = [];
+      window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() =>
+        window.companion.actDecide(id, opts.overview ? "all" : (${rule})), 20)));
+    </script>`));
+    registerAct(() => w);
+    return w;
+  };
+  const cardsOf = (w) => w.webContents.executeJavaScript("window.cards");
+  const { fakeSent, fakeStats, fakeHooks, closePageWindow, abortAct, setScreenMode, screenModeOn } = await import("../dist/companion-act.js");
+
+  // a form's submit button called "Continue": after Approve all it still gets its own card (checked in the page)
+  {
+    const w = await standIn('!text.includes("Continue")');
+    const r = await act(`fill my name at ${url}continue`, { request: async (msg) => {
+      const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
+      return planVia(JSON.stringify({ say: "ok", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Continue", "button") }] }), msg.page);
+    }, mascot: () => w });
+    const c = await cardsOf(w);
+    check("submit button without a submit label asks separately", c.length === 2 && c[1].includes("Continue") && c[0].includes("asks again"), JSON.stringify(c));
+    check("...and denying it did not submit", browser.pageInfo().title === "Continue form" && r.done.length === 1, JSON.stringify([browser.pageInfo().title, r]));
+  }
+
   // the screen: plan what is visible, scroll, look again; one "Approve all" covers every pass
   const plans = [
     { say: "Filling what I can see.", more: true, actions: [{ do: "click", x: 400, y: 300, what: "Email" }, { do: "type", text: "{{name.full}}" },
@@ -106,7 +148,6 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() => window.companion.actDecide(id, opts.overview ? "all" : true), 20)));
   </script>`));
   registerAct(() => scr);
-  const { fakeSent, closePageWindow } = await import("../dist/companion-act.js");
   await closePageWindow();
   const r3 = await act("fill all the fields on the screen", { request: screenRequest, mascot: () => scr });
   const scrCards = await scr.webContents.executeJavaScript("window.cards");
@@ -114,6 +155,44 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   check("screen: the second look knows what is filled", JSON.stringify(asked[1]) === JSON.stringify(["Email"]), JSON.stringify(asked));
   check("screen: clicked, typed and scrolled", JSON.stringify(fakeSent.map((m) => Object.keys(m)[0])) === JSON.stringify(["click", "type", "scroll", "click", "type"]), JSON.stringify(fakeSent));
   check("screen: summary pairs field and value", JSON.stringify(r3.done) === JSON.stringify(["Email: Test Person", "City: India"]), JSON.stringify(r3));
+
+  // Return and typed newlines press Return (submit or send): each needs its own card even after Approve all
+  {
+    fakeSent.length = 0;
+    const w = await standIn("true");
+    const raw = JSON.stringify({ say: "typing", actions: [{ do: "click", x: 400, y: 300, what: "Message" }, { do: "type", text: "hello" },
+      { do: "key", name: "Return" }, { do: "click", x: 400, y: 500, what: "Notes" }, { do: "type", text: "a\nb" }] });
+    await act("write a message", { request: async () => planVia(raw), mascot: () => w });
+    const c = await cardsOf(w);
+    check("Return and a typed newline each get their own card", c.length === 3 && c[1].includes("Press Return") && c[2].includes("Type") && c[2].includes("⚠"), JSON.stringify(c));
+    check("...and ran only after approval", fakeSent.some((m) => m.key === "Return"));
+  }
+
+  // Sleep (abortAct) during an approved run: nothing more is done
+  {
+    fakeSent.length = 0;
+    const w = await standIn("true");
+    fakeHooks.onSend = () => fakeSent.length === 1 && abortAct(); // during the second effect
+    const raw = JSON.stringify({ say: "x", actions: [{ do: "click", x: 400, y: 300, what: "Email" }, { do: "type", text: "a" },
+      { do: "click", x: 400, y: 500, what: "City" }, { do: "type", text: "b" }] });
+    const r = await act("fill", { request: async () => planVia(raw), mascot: () => w });
+    fakeHooks.onSend = undefined;
+    check("sleep stops an approved plan", fakeSent.length === 2 && r.skipped.some((s) => s.includes("went to sleep")), JSON.stringify({ sent: fakeSent.length, r }));
+  }
+
+  // Control mode: two quick "on" requests share one start; "off" while starting closes the helper
+  {
+    fakeStats.starts = fakeStats.closes = 0;
+    const [a, b] = await Promise.all([setScreenMode(true), setScreenMode(true)]);
+    check("two quick Control starts make one helper", a.on && b.on && fakeStats.starts === 1 && screenModeOn(), JSON.stringify(fakeStats));
+    await setScreenMode(false);
+    check("off closes it", !screenModeOn() && fakeStats.closes === 1, JSON.stringify(fakeStats));
+    fakeStats.starts = fakeStats.closes = 0;
+    const p = setScreenMode(true);
+    const q = setScreenMode(false);
+    await Promise.all([p, q]);
+    check("off while starting leaves no helper running", !screenModeOn() && fakeStats.starts === 1 && fakeStats.closes === 1, JSON.stringify(fakeStats));
+  }
   server.close();
 }
 

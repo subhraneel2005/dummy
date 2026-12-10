@@ -80,9 +80,11 @@ def save_chat(chat):
 def latest_chat(max_age=6 * 3600):
     """The chat to continue when the panel opens: the newest one, if it was used in the last few hours."""
     with contextlib.suppress(OSError):
-        names = sorted(n for n in os.listdir(CHATS) if n.endswith(".json"))
-        if names and time.time() - os.path.getmtime(f"{CHATS}/{names[-1]}") < max_age:
-            return load_chat(names[-1][:-5])
+        names = [n for n in os.listdir(CHATS) if n.endswith(".json")]
+        if names:  # the most recently used, not the most recently created
+            best = max(names, key=lambda n: os.path.getmtime(f"{CHATS}/{n}"))
+            if time.time() - os.path.getmtime(f"{CHATS}/{best}") < max_age:
+                return load_chat(best[:-5])
     return None
 
 
@@ -125,8 +127,25 @@ def star_chat(cid, on):
 
 
 def delete_chat(cid):
-    with contextlib.suppress(OSError):
+    """True when the chat is gone afterwards (an already-missing file counts)."""
+    try:
         os.remove(chat_path(cid))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def load_store(required):
+    """The details store. With "Use my notes" on, a missing file is an error (nothing could be redacted, so nothing
+    is sent); with it off, general chat works without one (the pattern backstop in redact() still runs)."""
+    try:
+        return pii.load()
+    except OSError:
+        if required:
+            raise
+        return {}
 
 
 def clear(what):
@@ -397,8 +416,13 @@ def vault_stamp():
     newest = os.path.getmtime(pii.STORE)
     for folder, dirs, files in os.walk(VAULT):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS]
-        newest = max([newest, os.path.getmtime(folder)] + [os.path.getmtime(os.path.join(folder, n))
-                                                             for n in files if n.endswith(".md")])
+        for n in files:
+            path = os.path.join(folder, n)
+            if n.endswith(".md") and not os.path.islink(path):  # links are never copied; a dangling one must not fail
+                with contextlib.suppress(OSError):
+                    newest = max(newest, os.path.getmtime(path))
+        with contextlib.suppress(OSError):
+            newest = max(newest, os.path.getmtime(folder))
     return newest
 
 
@@ -577,6 +601,11 @@ KEYS = ("Tab", "Return", "Escape", "BackSpace", "Up", "Down", "Left", "Right", "
 # never typed for the user, whatever the model or the store says (HANDOFF: no passwords or payment data)
 SECRET_KEY = re.compile(r"pass(?!port)|pwd|card|cvv|cvc|iban|ifsc|account|bank|upi|otp|pin(?!code)|secret|token", re.I)
 CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+# what a screen click is aimed at ("One-time code", "Password"): typing after such a click is never done, since a
+# literal like 123456 carries no placeholder name to check
+SECRET_LABEL = re.compile(r"pass(?:word|code|phrase)?\b|\bpwd\b|\bcvv\b|\bcvc\b|card (?:number|no)|credit card|debit card|"
+                          r"\biban\b|ifsc|account (?:number|no)|bank|\bupi\b|\botp\b|\bpin\b(?! ?code)|secret|token|one.?time|"
+                          r"verification|security code|auth(?:entication)? code|\b2fa\b|\bmfa\b|sign.?in code|recovery code|expir", re.I)
 
 
 def act_prompt(request, store, page=None, done=(), background=()):
@@ -630,8 +659,18 @@ def check_plan(answer, store, page=None):
         raise RuntimeError("The model did not return a plan")
     refs = {f["ref"] for f in page["fields"]} if page else set()
     out, skipped = [], []
+    blocked = False  # screen: after a click on a password or code field, nothing is typed until a safe click
     for a in plan.get("actions") or []:
         if not isinstance(a, dict):
+            continue
+        if not page and a.get("do") == "click":
+            label = str(a.get("what", ""))
+            blocked = bool(SECRET_LABEL.search(label))
+            if blocked:
+                skipped.append(f"“{label[:40]}”: a password or code field (left for you)")
+                continue
+        elif not page and a.get("do") in ("type", "key") and blocked:
+            skipped.append("typing after a password or code field (left for you)")
             continue
         if isinstance(a.get("ref"), str) and a["ref"].strip().isdigit():
             a["ref"] = int(a["ref"])  # small models often write the number as text
@@ -724,10 +763,6 @@ class Brain:
                 self.session.close()
             self.session = None
 
-    def ask(self, question, image=None):
-        with self.lock:
-            return self._ask(question, image)
-
     def _turn(self, prompt, image=None, task="chat"):
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
             self.warm()
@@ -767,16 +802,19 @@ class Brain:
                 self.drop()
             return plan
 
-    def ask(self, question, image=None, chat_id=None):
+    def ask(self, question, image=None, chat_id=None, ephemeral=False):
+        """ephemeral: a one-off (Setup's Test): no history in, nothing saved, no summary."""
         with self.lock:
-            chat = (load_chat(chat_id) if chat_id else None) or new_chat()
+            chat = new_chat() if ephemeral else (load_chat(chat_id) if chat_id else None) or new_chat()
+            chat["ephemeral"] = ephemeral
             reply = self._ask(question, image, chat)
-        threading.Thread(target=self.compact, args=(chat,), daemon=True).start()  # after the answer is out
+        if not ephemeral:
+            threading.Thread(target=self.compact, args=(chat,), daemon=True).start()  # after the answer is out
         return reply
 
     def _ask(self, question, image, chat):
         started, cold = time.monotonic(), self.session is None
-        store = pii.load()  # no store means nothing can be redacted, so nothing is sent
+        store = load_store(self.config.get("use_notes", True))  # notes on: no store means nothing is sent
         stateful = self.config["backend"] != "gemini-api"
         if stateful and self.chat_of_session != chat["id"]:
             self.drop()  # a session remembering another chat would mix them up
@@ -805,7 +843,8 @@ class Brain:
             self.drop()
         chat["turns"].append({"q": pii.redact(question, store), "a": answer, "t": int(time.time()),
                               **({"image": True} if image else {})})
-        save_chat(chat)
+        if not chat.get("ephemeral"):
+            save_chat(chat)
         secs = time.monotonic() - started
         log("ask", backend=self.config["backend"], cold=cold, secs=f"{secs:.1f}", route=route,
             notes=len(shown or []), follow_up=bool(again), attempts=attempt, history_chars=len(history))
@@ -840,17 +879,27 @@ class Brain:
             log("compact-failed", error=type(e).__name__)
             return
         with self.lock:
-            fresh = load_chat(chat["id"]) or chat
+            fresh = load_chat(chat["id"])
+            if not fresh or fresh["summarized"] > chat["summarized"]:
+                return  # deleted while summarising (do not bring it back), or a newer summary already exists
+            starred = fresh.get("starred")  # re-read under the lock, so a star set meanwhile survives
             fresh["summary"], fresh["summarized"] = summary.strip(), chat["summarized"] + len(open_turns)
+            if starred is not None:
+                fresh["starred"] = starred
             save_chat(fresh)
         log("compact", turns=len(open_turns), chars=len(text), summary_chars=len(summary))
 
     def history(self, chat_id=None):
         """Turns to show when the panel opens (filled in locally for display); a new chat if none is recent."""
-        chat = (load_chat(chat_id) if chat_id else None) or latest_chat()
+        if chat_id:  # an explicit chat: never substitute another one
+            chat = load_chat(chat_id)
+            if not chat:
+                return {"chat": None, "turns": [], "missing": True}
+        else:
+            chat = latest_chat()
         if not chat:
             return {"chat": None, "turns": []}
-        store = pii.load()
+        store = load_store(False)  # display only: a missing details file just leaves placeholders as they are
         show = lambda t: fill_reply(t, store)[0]
         return {"chat": chat["id"], "turns": [{"q": show(t["q"]), "a": show(t["a"])} for t in chat["turns"][-30:]]}
 
@@ -868,11 +917,13 @@ def serve():
                     brain.configure(msg["config"])
                     prune_chats(int(msg["config"].get("chat_days", CHAT_DAYS) or 0))
                 elif "chats" in msg:
-                    print(json.dumps({"chats": list_chats(pii.load())}), flush=True)
+                    print(json.dumps({"chats": list_chats(load_store(False))}), flush=True)
                 elif "star" in msg:
-                    star_chat(msg["star"], msg.get("on", True))
+                    with brain.lock:  # not while a summary is being written
+                        star_chat(msg["star"], msg.get("on", True))
                 elif "delete_chat" in msg:
-                    delete_chat(msg["delete_chat"])
+                    with brain.lock:
+                        print(json.dumps({"deleted": delete_chat(msg["delete_chat"])}), flush=True)
                 elif msg.get("warm"):
                     brain.warm()
                 elif msg.get("sleep"):
@@ -882,7 +933,7 @@ def serve():
                         clear(msg["clear"])
                         brain.stamp = None  # the note copy is rebuilt on the next question
                 elif "question" in msg:
-                    print(json.dumps(brain.ask(msg["question"], msg.get("image"), msg.get("chat"))), flush=True)
+                    print(json.dumps(brain.ask(msg["question"], msg.get("image"), msg.get("chat"), msg.get("ephemeral") is True)), flush=True)
                 elif "history" in msg:
                     print(json.dumps(brain.history(msg["history"])), flush=True)
                 elif "transcribe" in msg:
@@ -890,7 +941,7 @@ def serve():
                 elif "act" in msg:
                     print(json.dumps(brain.act(msg["act"], msg.get("page"), msg.get("image"), msg.get("done"))), flush=True)
             except Exception as e:
-                if any(f'"{k}"' in line for k in ("question", "transcribe", "act", "history", "chats")):
+                if any(f'"{k}"' in line for k in ("question", "transcribe", "act", "history", "chats", "delete_chat")):
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()
@@ -986,6 +1037,14 @@ def selftest():
     assert len(plan["skipped"]) == 3, plan
     assert check_plan('{"actions": [{"do": "fill", "ref": "1", "value": "x"}]}', store, page)["actions"][0]["ref"] == 1
     assert not SECRET_KEY.search("passport.number") and SECRET_KEY.search("bank.password")
+    # screen: a literal typed after a click on a password or one-time-code field is dropped, even without a placeholder
+    otp = check_plan('{"actions": [{"do": "click", "x": 500, "y": 500, "what": "One-time code"}, {"do": "type", "text": "123456"},'
+                     '{"do": "key", "name": "Return"}, {"do": "click", "x": 500, "y": 600, "what": "Pincode"},'
+                     '{"do": "type", "text": "411001"}]}', store)
+    assert [a["do"] for a in otp["actions"]] == ["click", "type"] and otp["actions"][1]["text"] == "411001", otp
+    assert len(otp["skipped"]) == 3, otp
+    assert not SECRET_LABEL.search("Passport number") and SECRET_LABEL.search("Password") and not SECRET_LABEL.search("Email")
+    assert SECRET_LABEL.search("Enter OTP") and SECRET_LABEL.search("Card expiry") and not SECRET_LABEL.search("Team Member 1")
     screen = check_plan('{"actions": [{"do": "click", "x": 500, "y": 1200}, {"do": "click", "x": 10, "y": 20},'
                         '{"do": "type", "text": "{{name.full}}"}, {"do": "key", "name": "F12"}, {"do": "fill", "ref": 1}]}',
                         store)
@@ -1030,6 +1089,25 @@ def selftest():
         assert shown == ["Robot arm.md"] and "phone.primary" not in prompt  # notes, but no detail names
         _, _, prompt = build_prompt("what is my phone number?", store, t + "/m")
         assert "phone.primary" in prompt
+    # pii: a date format on a non-date value is a missing value (placeholder stays), not a crash
+    assert fill_reply("{{name.full|dd-mm-yyyy}} ok", store) == ("{{name.full|dd-mm-yyyy}} ok", [], ["name.full"])
+    t0 = time.monotonic(); pii.redact("a" * 30000, store)
+    assert time.monotonic() - t0 < 1.5, "email backstop is slow on a long word run"
+    with tempfile.TemporaryDirectory() as t:  # a dangling link must not break the notes stamp; no store, notes off
+        os.makedirs(t + "/v")
+        open(t + "/v/a.md", "w").write("x")
+        os.symlink(t + "/gone.md", t + "/v/dangling.md")
+        VAULT = t + "/v"
+        assert vault_stamp() > 0
+        old = pii.STORE
+        pii.STORE = t + "/nope.json"
+        assert load_store(False) == {}
+        try:
+            load_store(True)
+            raise AssertionError("notes on must fail without a store")
+        except OSError:
+            pass
+        pii.STORE = old
     with tempfile.TemporaryDirectory() as t:  # chat list, star, retention that spares starred chats
         CHATS = t + "/c"
         a, b = new_chat(), new_chat()
@@ -1044,8 +1122,16 @@ def selftest():
         assert [c["title"] for c in list_chats(store)] == ["hello Test Person"] * 2
         prune_chats(30)
         assert [c["id"] for c in list_chats(store)] == [a["id"]] and list_chats(store)[0]["starred"]
-        delete_chat(a["id"])
-        assert list_chats(store) == []
+        assert delete_chat(a["id"]) is True and delete_chat(a["id"]) is True and list_chats(store) == []
+        # latest_chat is the most recently used, not the most recently created
+        c1, c2 = new_chat(), new_chat()
+        c2["id"] = c1["id"][:-6] + "ffffff"
+        for c in (c1, c2):
+            c["turns"] = [{"q": "q", "a": "a"}]
+            save_chat(c)
+        os.utime(chat_path(c2["id"]), (time.time() - 9 * 3600,) * 2)
+        assert latest_chat()["id"] == c1["id"]
+        assert Brain().history("20250101-000000-abcdef") == {"chat": None, "turns": [], "missing": True}
     print("selftest ok")
 
 

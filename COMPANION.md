@@ -104,15 +104,22 @@ While it is on, whatever you type is done on your screen:
    and listed), plus a scroll if the form continues below.
 2. One card shows the whole plan with the exact values: **Approve all**, **Step by step** or **Cancel**.
 3. It clicks and types, scrolls, looks again and plans the next part, up to 8 times. After **Approve all** the later
-   parts run without new cards; only a step that may submit, send or pay asks again.
+   parts run without new cards. A step that may submit, send or pay still asks: a form's submit button (checked in
+   the page, so a button called "Continue" counts), a click whose label says so, **Return/Enter**, and typed text
+   that contains a newline.
 4. The bubble lists what was filled ("Email: …") and what was skipped.
 
-Put a web address in the request ("fill the form at https://…") to use **Clawd's browser** instead: a window of its
+Put a full address in the request ("fill the form at https://…"; a bare "example.com" is not recognised) to use
+**Clawd's browser** instead: a window of its
 own (separate logins, no file or camera access) where fields are filled directly, not by clicking.
 
 - Values come from your details file through `{{key}}` placeholders, filled on this computer. Screenshots go to the
   model as they are: anything already on screen (including values typed earlier) is visible to it.
-- Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes.
+- Never typed, whatever the plan says: password fields, card numbers, CVV, bank details, PINs, one-time codes. On
+  the screen this is checked on the label of the field Clawd clicks ("Password", "One-time code", "OTP", "Card
+  expiry"…): after such a click nothing is typed until a click on another field, even a literal like 123456 that
+  carries no placeholder name.
+- **Sleep** (or Quit) stops a running plan at once, even after Approve all, and ends control mode.
 - Typing on the screen only goes into a field Clawd itself just clicked, and Clawd hides while it acts so the keys
   reach the app underneath. It assumes one monitor.
 - How the screen is controlled: the xdg RemoteDesktop portal (`electron/scripts/remote.py`), which GNOME provides on
@@ -138,7 +145,8 @@ Only what you use often; everything else is in **Settings…**.
 
 - **Clawd · backend · state**: which brain answers and whether it is ready, working or asleep.
 - **Open Clawd · New chat · Speak · Control screen**: the same as the shortcuts and the panel's buttons.
-- **Sleep / Wake up**: Sleep closes the mascot and stops the brain; only the icon stays.
+- **Sleep / Wake up**: Sleep closes the mascot, stops the brain and any running plan, and ends control mode; only
+  the icon stays.
 - **Settings…**: the Setup window (below). **Quit**.
 
 ## Settings (Setup window)

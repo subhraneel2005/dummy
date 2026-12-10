@@ -33,7 +33,12 @@ def get(store, key, fmt=None):
     value = store.get(key)
     if not value:  # unknown or not filled: never type an empty string into a form
         raise KeyError(f"no value for '{key}'")
-    return FORMATS[fmt](value) if fmt else value
+    if not fmt:
+        return value
+    try:
+        return FORMATS[fmt](value)
+    except (KeyError, ValueError):  # a date format on a non-date value, or an unknown format name
+        raise KeyError(f"cannot format '{key}' as '{fmt}'")
 
 
 def fill(obj, store):
@@ -67,7 +72,8 @@ def redact(text, store):
     for _, key, pattern in sorted(found, reverse=True):  # longest first: full name before first name
         text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
     # backstop for details that are not in the store
-    for pattern in (r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
+    # the email pattern starts only at the beginning of a word run (else a long run of letters costs quadratic time)
+    for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
                     r"\b[A-Z]{5}\d{4}[A-Z]\b", r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+"):
         text = re.sub(pattern, "[removed]", text)
     return text

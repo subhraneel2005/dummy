@@ -49,8 +49,16 @@ async function save() {
   return true;
 }
 
+// everything is off until the stored settings have loaded: saving the page's initial values would overwrite them
+const setBusy = (off) => document.querySelectorAll("input, select, button").forEach((el) => (el.disabled = off));
+
 async function load() {
-  const data = await window.setup.get();
+  setBusy(true);
+  const data = await window.setup.get().catch(() => null);
+  if (!data) { // stay disabled: saving now would overwrite the stored settings with the page's defaults
+    say("Could not load the settings. Close this window and open Settings again.", true);
+    return false;
+  }
   const { settings, status } = data;
   saved = data.saved;
   if (data.firstRun) $("intro").textContent = "Welcome. Choose what answers your questions and what it may use, then Save. You can change this later from the tray icon (Setup…).";
@@ -99,4 +107,4 @@ document.querySelectorAll("button[data-action]").forEach((btn) => btn.addEventLi
   if (!r || r.error) return say(r?.error ?? "No reply.", true);
   say(r.message ?? "Done.");
 }));
-load();
+load().then((ok) => ok !== false && setBusy(false));

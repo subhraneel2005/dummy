@@ -9,7 +9,7 @@ var Md = (function () {
   };
 
   // inline: `code` first (its content is literal), then links, bold, italic
-  const INLINE = /(`[^`\n]+`)|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(\*\*|__)(?=\S)([\s\S]*?\S)\4|(\*|_)(?=\S)([^*_\n]*?\S)\6(?![\w*])/g;
+  const INLINE = /(`[^`\n]+`)|\[([^\]\n]+)\]\((https:\/\/[^\s)]+)\)|(\*\*|__)(?=\S)([\s\S]*?\S)\4|(\*|_)(?=\S)([^*_\n]*?\S)\6(?![\w*])/g;
   function inline(parent, text) {
     let last = 0;
     for (const m of text.matchAll(INLINE)) {
@@ -18,6 +18,7 @@ var Md = (function () {
       else if (m[2]) {
         const a = h("a");
         a.textContent = m[2];
+        a.setAttribute("href", m[3]); // real href so it is keyboard operable; the click handler routes it to the main process
         a.title = m[3];
         a.addEventListener("click", (e) => {
           e.preventDefault();
@@ -34,19 +35,21 @@ var Md = (function () {
 
   function render(src) {
     const root = h("div", "md");
-    const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+    const lines = String(src).replace(/\r\n?|\u2028|\u2029/g, "\n").split("\n");
     let i = 0;
     const isList = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
-    const isBlockStart = (l) => /^(#{1,6}\s|```|>\s?|\s*([-*_])(\s*\2){2,}\s*$)/.test(l) || isList(l);
+    const isBlockStart = (l) => /^(#{1,6}\s|`{3,}|~{3,}|>\s?|\s*([-*_])(\s*\2){2,}\s*$)/.test(l) || isList(l);
     const isRule = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l ?? "");
     const cells = (l) => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((c) => c.trim());
     while (i < lines.length) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
       let m;
-      if ((m = line.match(/^```\s*([\w+-]*)/))) {
-        const code = [];
-        for (i++; i < lines.length && !/^```/.test(lines[i]); i++) code.push(lines[i]);
+      if ((m = line.match(/^(`{3,}|~{3,})\s*([\w+-]*)/))) {
+        const fence = m[1], code = [];
+        // closes only on the same character, at least as long, nothing else on the line
+        const closes = (l) => { const t = l.trim(); return t.length >= fence.length && t === fence[0].repeat(t.length); };
+        for (i++; i < lines.length && !closes(lines[i]); i++) code.push(lines[i]);
         i++;
         const pre = root.appendChild(h("pre"));
         pre.appendChild(h("code")).textContent = code.join("\n");
@@ -73,15 +76,18 @@ var Md = (function () {
       } else if (isList(line)) {
         const ordered = /^\s*\d+[.)]/.test(line);
         const list = root.appendChild(h(ordered ? "ol" : "ul"));
+        const start0 = i;
+        if (ordered) { const n = +line.match(/^\s*(\d+)/)[1]; if (n !== 1) list.setAttribute("start", String(n)); }
         let item = null;
         const same = (l) => isList(l) && /^\s*\d+[.)]/.test(l) === ordered; // a different kind starts a new list
         for (; i < lines.length; i++) {
           const l = lines[i];
-          if (same(l) && (m = l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))) item = inline(list.appendChild(h("li")), m[1]);
+          if (same(l) && (m = l.match(/^\s*(?:[-*+]|\d+[.)])\s+([\s\S]*)$/))) item = inline(list.appendChild(h("li")), m[1]);
           else if (l.trim() && /^\s{2,}/.test(l) && item) inline(item, " " + l.trim()); // wrapped item text
           else if (!l.trim() && i + 1 < lines.length && same(lines[i + 1])) continue; // loose list
           else break;
         }
+        if (i === start0) { list.remove(); inline(root.appendChild(h("p")), line); i++; } // always make progress
       } else {
         const para = [];
         const startsBlock = (k) => isBlockStart(lines[k]) || (lines[k].includes("|") && isRule(lines[k + 1]));
