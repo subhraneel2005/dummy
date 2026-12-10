@@ -52,13 +52,21 @@ def type_text(text, press, cancelled=lambda: False, pause=0.01):
     for ch in text:
         if cancelled():
             break
-        shift = ch in SHIFTED
+        shift, sym, down = ch in SHIFTED, keysym(ch), False
         if shift:
             press(SHIFT, True)
-        press(keysym(ch), True)
-        press(keysym(ch), False)
-        if shift:
-            press(SHIFT, False)
+        try:  # a failing notification must not leave Shift or the key held in the long-lived session
+            press(sym, True)
+            down = True
+            press(sym, False)
+            down = False
+        finally:
+            try:
+                if down:
+                    press(sym, False)
+            finally:
+                if shift:
+                    press(SHIFT, False)
         typed += 1
         time.sleep(pause)
     return typed
@@ -72,6 +80,21 @@ def selftest():
     downs = [e for e in events if e[1]]
     assert n == 3 and len(downs) == 4 and sum(1 for e in events if e[1]) == sum(1 for e in events if not e[1]), (n, events)
     assert type_text("xyz", lambda *_: None, lambda: True, pause=0) == 0
+    # a notification that raises still releases Shift (and a key that went down)
+    ev = []
+    def flaky(sym, down):
+        if sym == 0x41 and down: raise OSError("portal")
+        ev.append((sym, down))
+    try: type_text("A", flaky, pause=0); raise AssertionError("must raise")
+    except OSError: pass
+    assert ev[-1] == (SHIFT, False), ev
+    ev.clear()
+    def flaky_up(sym, down):
+        if sym == 0x61 and not down and "x" not in ev: ev.append("x"); raise OSError("portal")
+        ev.append((sym, down))
+    try: type_text("a", flaky_up, pause=0)
+    except OSError: pass
+    assert (0x61, False) in ev, ev
     assert keysym("a") == 0x61 and keysym("@") == 0x40 and keysym("\n") == 0xFF0D and keysym("é") == 0x10000E9
     assert scale(500, 1920) == 960 and scale(1000, 1080) == 1079 and scale(-5, 100) == 0
     assert "@" in SHIFTED and "a" not in SHIFTED

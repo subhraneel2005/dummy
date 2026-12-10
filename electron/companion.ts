@@ -413,6 +413,7 @@ let screenshotting = false; // one picker at a time
 function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
   if (screenshotting) return Promise.resolve({ error: "A screenshot is already being taken." });
   screenshotting = true;
+  const origin = win; // the page this capture belongs to
   win?.hide();
   return new Promise((resolve) => {
     execFile("python3", ["-I", screenshotScript], { timeout: 130_000 }, (err, stdout) => {
@@ -423,6 +424,7 @@ function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
       if (!path) return resolve({ error: "Screenshot cancelled." });
       try {
         if (statSync(path).size > 15_000_000) throw new Error("image too large");
+        if (!origin || origin.isDestroyed() || win !== origin) return resolve({ error: "Screenshot cancelled." }); // its page is gone: nothing is attached unseen
         shot = readFileSync(path).toString("base64");
         resolve({ ok: true });
       } catch (e) {

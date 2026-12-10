@@ -46,6 +46,10 @@ const POINTER_FORM = `<!doctype html><title>Pointer form</title>
   <button id="go" type="button" onmousedown="this.type = 'submit'"
     onclick="document.getElementById('n').value = Number(document.getElementById('n').value) + 1">Proceed</button>
 </form>`; // a pointer handler turns the button into a submit control AFTER any check; each click counts itself
+const NOGUARD_FORM = POINTER_FORM.replace("<form ", "<script>document.addEventListener = function () { throw new Error('no listeners'); };</script><form "); // the submit guard cannot be installed
+const SLEEP_FORM = POINTER_FORM.replace("onmousedown=\"this.type = 'submit'\"", "onmousedown=\"var x = new XMLHttpRequest(); x.open('GET', '/sleep', false); x.send(); this.type = 'submit'\""); // Sleep arrives during the click
+const DEST_FORM = POINTER_FORM.replace('<form ', '<form action="/a" ').replace('id="go"', 'id="go" formaction="/a"');
+const VALID_FORM = POINTER_FORM.replace('<input id="name">', '<input id="name" required value="x">'); // browser validation can stop a submission
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03", bio: "b".repeat(2500) }; // fake
 
 const failures = [];
@@ -55,7 +59,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -274,6 +278,46 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
       return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
     }, mascot: () => w });
     check("an approved, held submission is resumed without clicking again", browser.pageInfo().title === "SUBMITTED:1", browser.pageInfo().title);
+  }
+
+  // no submit guard, no click: the click is put to the user (declined here), never made unguarded
+  {
+    const w = await standIn('!text.includes("\\u26a0")');
+    const r = await act(`click it at ${url}noguard`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    const c = await cardsOf(w);
+    check("a click whose submit guard cannot be installed is asked first, not made", c.length === 2 && c[1].includes("\u26a0") && browser.pageInfo().title === "Pointer form" && r.done.length === 0, JSON.stringify([c, browser.pageInfo().title, r]));
+  }
+
+  // Sleep while the guarded click runs: the held submission is dropped and no approval card for the old plan opens
+  {
+    const w = await standIn("true");
+    const r = await act(`click it at ${url}sleepform`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    const c = await cardsOf(w);
+    check("Sleep during a guarded click opens no approval card and sends nothing", c.every((x) => !x.includes("\u26a0")) && browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify([c, browser.pageInfo().title, r]));
+  }
+
+  // held submissions that must not go out, each reported for its own reason
+  for (const [what, route, setup, expect] of [
+    ["its destination changed while the user was asked", "dest", (ref) => { fakeHooks.beforeResume = async () => { await browser.callRef(ref(), "function () { this.formAction = '/b' }"); }; }, "page changed"],
+    ["the page's own validation stopped it", "valid", () => {}, "checks stopped"],
+  ]) {
+    const w = await standIn("true");
+    let buttonRef = 0, nameRef = 0;
+    setup(() => buttonRef);
+    if (route === "valid") fakeHooks.beforeResume = async () => { await browser.callRef(nameRef, "function () { this.value = '' }"); };
+    const r = await act(`click it at ${url}${route}`, { request: async (msg) => {
+      buttonRef = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      nameRef = msg.page.fields.find((f) => f.name.includes("Full name"))?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref: buttonRef }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.beforeResume = undefined;
+    check(`a held submission is not sent when ${what}`, browser.pageInfo().title === "Pointer form" && r.done.length === 1 && r.skipped.length === 1 && r.skipped[0].includes(expect), JSON.stringify([browser.pageInfo().title, r]));
   }
 
   // the held submission is not sent if its button is no longer a valid submitter (never without the submitter), and

@@ -187,7 +187,8 @@ function startRemote(onExit?: () => void) {
     activeRemotes.delete(handle);
     onExit?.();
   });
-  proc.on("error", () => {}); // python3 missing: the lines below end and next() reports "screen control stopped"
+  proc.on("error", () => activeRemotes.delete(handle)); // python3 missing: no "exit" follows; next() reports "screen control stopped"
+  proc.on("close", () => activeRemotes.delete(handle));
   proc.stdin.on("error", () => {}); // a helper that already exited: no uncaught EPIPE
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
   const next = async () => {
@@ -500,13 +501,19 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                 const why = (e as Error).message;
                 if (why !== "needs-approval" && why !== "submit-blocked") throw e;
                 submitRefs.add(step.ref!);
-                const t = Date.now();
-                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
-                waited += Date.now() - t;
                 if (why === "submit-blocked") { // the click itself did happen: record it whatever follows
                   done.push(card);
                   counted = true;
                 }
+                if (gone()) { // Sleep while the click ran: no card for the old plan on a new mascot
+                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
+                  skipped.push("Stopped: Clawd went to sleep.");
+                  stop = true;
+                  break;
+                }
+                const t = Date.now();
+                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
+                waited += Date.now() - t;
                 if (d === "no" || gone()) {
                   if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
                   skipped.push(`${describe(step)} (not approved; stopped here)`);
@@ -517,8 +524,10 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
                   await fakeHooks.beforeResume?.();
                   const res = await browser.resumeBlockedSubmit(true, abortCheck);
                   if (res !== "submitted") { // gone to sleep meanwhile, or the held button is no longer a valid submitter
-                    skipped.push(res === "invalid" ? `${describe(step)}: the page changed while waiting, so the held submission was not sent`
-                      : "Stopped: Clawd went to sleep.");
+                    skipped.push(gone() ? "Stopped: Clawd went to sleep."
+                      : res === "invalid" ? `${describe(step)}: the page changed while waiting, so the held submission was not sent`
+                      : res === "refused" ? `${describe(step)}: the page's own checks stopped the submission (a required field may be empty); nothing was sent`
+                      : `${describe(step)}: the held submission is no longer available (the page changed); ask again for a new plan`);
                     stop = true;
                     break;
                   }

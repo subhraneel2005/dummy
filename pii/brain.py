@@ -808,7 +808,10 @@ class Brain:
                     raise
 
     def _refresh_mirror(self, store):
-        stamp = vault_stamp()
+        if not vault_ok(VAULT):  # a cached copy is never reused for a folder that no longer qualifies (a link repointed)
+            self.stamp = None
+            raise RuntimeError("the notes folder is not usable (it must be an existing folder outside Confidential)")
+        stamp = (os.path.realpath(VAULT), vault_stamp())  # another allowed folder rebuilds even if the times match
         if stamp != self.stamp:
             self.sources = {}
             build_mirror(VAULT, MIRROR, store, self.sources)
@@ -1204,6 +1207,23 @@ def selftest():
         os.makedirs(t + "/Confidential/inner")
         assert vault_ok(t + "/ok") and not vault_ok("relative/dir") and not vault_ok(t + "/missing")
         assert not vault_ok(t + "/Confidential") and not vault_ok(t + "/Confidential/inner") and not vault_ok(None)
+        # a cached note copy is not reused once the configured folder is repointed into Confidential
+        saved, VAULT = VAULT, t + "/link"
+        os.symlink(t + "/ok", t + "/link")
+        try:
+            b = Brain.__new__(Brain)
+            b.stamp, b.sources = None, {}
+            b._refresh_mirror({})
+            first = b.stamp
+            os.remove(t + "/link"); os.symlink(t + "/Confidential", t + "/link")
+            try:
+                b._refresh_mirror({})
+                raise AssertionError("a repointed link must not reuse the cache")
+            except RuntimeError:
+                pass
+            assert b.stamp is None and first[0] == os.path.realpath(t + "/ok")
+        finally:
+            VAULT = saved
     print("selftest ok")
 
 

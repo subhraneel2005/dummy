@@ -479,7 +479,8 @@ export function takeScreenshot(): Promise<Buffer> {
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
 const SUBMIT_GUARD_ON = `(() => {
-  const g = { blocked: false, pending: null, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; g.pending = { form: e.target, submitter: e.submitter }; } };
+  const dest = (f, s) => (s && s.formAction || f.action) + " " + (s && s.formMethod || f.method);
+  const g = { blocked: false, pending: null, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; g.pending = { form: e.target, submitter: e.submitter, dest: dest(e.target, e.submitter) }; } };
   window.__clawdSubmitGuard = g;
   document.addEventListener("submit", g.fn, true);
   return true;
@@ -512,7 +513,8 @@ export function clickRef(
     // A page script can still turn the button into a submit control from a pointer handler (mousemove, mousedown,
     // mouseup) after the check. While a verified click runs, form submission is blocked, and if one was attempted the
     // click is reported as needing approval, so the form is not submitted without it.
-    if (verify) await session.evaluate(SUBMIT_GUARD_ON).catch(() => undefined)
+    // no guard, no pointer input: the click goes through the separate approval path instead
+    if (verify) await session.evaluate(SUBMIT_GUARD_ON).catch(() => { throw new Error("needs-approval"); })
     try {
       await session.clickAt(box, abort)
     } finally {
@@ -550,22 +552,32 @@ export function callRef<T>(ref: number, functionDeclaration: string, args: unkno
 export function resumeBlockedSubmit(
   go: boolean,
   abort?: (at: string) => boolean,
-): Promise<"submitted" | "invalid" | "discarded"> {
+): Promise<"submitted" | "invalid" | "refused" | "discarded"> {
   return mutex.run(async () => {
     const session = await activeSession()
     // cancelled while waiting for the lock or the session: the held submission is dropped, never sent
     const send = go && !abort?.("resume")
-    // The original submitter is kept (it decides the destination, method and submitted data). If it is no longer a
-    // valid submit button of the form, nothing is sent: the page changed while the user was being asked.
-    return session.evaluate<"submitted" | "invalid" | "discarded">(`(() => {
+    const before = (await session.pageInfo()).url
+    // The original submitter is kept (it decides the data). If it is no longer a valid submit button of the form, or
+    // its destination or method changed while the user was being asked, nothing is sent. "refused": the page's own
+    // validation stopped it (no submit event), which is not a submission.
+    const res = await session.evaluate<"submitted" | "invalid" | "refused" | "discarded">(`(() => {
       const b = window.__clawdBlockedSubmit;
       delete window.__clawdBlockedSubmit;
       if (!b || !${send ? "true" : "false"}) return "discarded";
+      const f = b.form, s = b.submitter;
+      if ((s && s.formAction || f.action) + " " + (s && s.formMethod || f.method) !== b.dest) return "invalid";
+      let fired = false;
+      const on = () => { fired = true; };
+      f.addEventListener("submit", on, true);
       try {
-        if (b.submitter) b.form.requestSubmit(b.submitter); else b.form.requestSubmit();
-        return "submitted";
-      } catch (e) { return "invalid"; }
+        if (s) f.requestSubmit(s); else f.requestSubmit();
+      } catch (e) { return "invalid"; } finally { f.removeEventListener("submit", on, true); }
+      return fired ? "submitted" : "refused";
     })()`)
+    // a submission that navigates: later steps must not run on the outgoing page
+    if (res === "submitted") await settleAfterAction(session, before)
+    return res
   })
 }
 

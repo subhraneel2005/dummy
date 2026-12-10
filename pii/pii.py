@@ -73,6 +73,9 @@ def _patterns(key, value):
         yield r"(?<![A-Za-z0-9])" + r"[\s,.-]*".join(map(re.escape, words)) + r"(?![A-Za-z0-9])"
 
 
+CARD = r"(?<![\d])\d(?:[ -]?\d){12,}(?![\d])"  # the whole run: a card is never split across matches
+
+
 def redact(text, store):
     found = []
     for key, value in store.items():
@@ -83,12 +86,12 @@ def redact(text, store):
     for _, key, pattern in sorted(found, reverse=True):  # longest first: full name before first name
         text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
     # backstop for details that are not in the store
-    # card numbers first: the shorter ID patterns below would otherwise cut a spaced card and leave its last digits
-    text = re.sub(r"(?<![\d])\d(?:[ -]?\d){12,}(?![\d])", _card_sub, text)  # the whole run: a card is never split across matches
-    # the email pattern starts only at the beginning of a word run (else a long run of letters costs quadratic time)
-    for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
-                    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+", r"\b\d{3}-\d{2}-\d{4}\b",
-                    r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"):  # Aadhaar-like, LinkedIn, SSN, IBAN
+    # whole identifiers first (an address or IBAN with digits inside is removed complete), then cards, then the shorter
+    # number patterns (else a spaced card is cut and its last digits stay)
+    for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b", CARD):
+        text = re.sub(pattern, "[removed]" if pattern != CARD else _card_sub, text)
+    for pattern in (r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
+                    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+", r"\b\d{3}-\d{2}-\d{4}\b"):  # phone, Aadhaar-like, LinkedIn, SSN
         text = re.sub(pattern, "[removed]", text)
     return re.sub(r"\b[A-Z]{5}\d{4}[A-Z]\b", "[removed]", text, flags=re.I)  # PAN, either case
 
@@ -138,6 +141,9 @@ def selftest_extra():
     for text in ("4111111111111111 12", "12 4111111111111111", "ref 4111 1111 1111 1111 99 x", "4111111111111111 41111111 11111111"):
         assert "4111" not in redact(text, {}) and "[removed]" in redact(text, {}), redact(text, {})
     assert redact("order 1234567890123456", {}) == "order 1234567890123456"  # fails the Luhn check: left alone
+    # a card-like run inside an address or IBAN: the whole identifier goes, not just the digits
+    assert redact("alice4111111111111111@private.example", {}) == "[removed]", redact("alice4111111111111111@private.example", {})
+    assert redact("GB67WEST10000000000008", {}) == "[removed]" and redact("4111 1111 1111 1111", {}) == "[removed]"
     assert "[removed]" in redact("abcde1234f", {}) and "[removed]" in redact("123-45-6789", {}) and "[removed]" in redact("GB82WEST12345698765432", {})
 
 

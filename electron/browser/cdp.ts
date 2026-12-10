@@ -446,6 +446,7 @@ export class CdpSession {
   /** Focuses a node and types into it, then optionally presses Enter. */
   async typeText(backendNodeId: number, text: string, submit = false, abort?: (at: string) => boolean): Promise<void> {
     await this.scrollIntoView(backendNodeId)
+    if (abort?.("type-focus")) throw new Error("aborted") // Sleep during the scroll: no focus change, no focus handlers
     await this.#send(DOM_DOMAIN, "focus", { backendNodeId })
     // the caller can cancel (the companion going to sleep): check after the waits above, before any text goes in
     if (abort?.("type-start")) throw new Error("aborted")
