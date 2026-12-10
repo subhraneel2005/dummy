@@ -70,6 +70,17 @@
             <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Control</span></button>
           <span id="shot-chip" hidden>📎 screenshot <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
         </div>
+        <div class="meta">
+          <select id="perm" aria-label="Permission mode" title="How Clawd's actions are approved. Steps that may submit or send always ask.">
+            <option value="manual">Ask for each step</option>
+            <option value="plan">Approve the plan</option>
+            <option value="auto">Auto (asks only when risky)</option>
+          </select>
+          <button id="usage" type="button" class="dial" aria-label="Usage" aria-expanded="false" title="Requests used today">
+            <svg viewBox="0 0 24 24"><circle class="track" cx="12" cy="12" r="9"/><circle id="dial-arc" class="arc" cx="12" cy="12" r="9" pathLength="100"/></svg>
+            <span id="usage-text">…</span></button>
+        </div>
+        <div id="usage-pop" hidden></div>
       </form>
     </section>
     <div class="row">
@@ -90,5 +101,6 @@
   <script src="md.js"></script>
   <script src="mascot.js"></script>
   <script src="act.js"></script>
+  <script src="meta.js"></script>
 </body>
 </html>

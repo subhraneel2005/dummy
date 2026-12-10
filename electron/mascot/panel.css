@@ -181,3 +181,16 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 #act { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 #act .card-label, #act .card-buttons { flex: none; }
 #act-text { flex: 1 1 auto; min-height: 40px; }
+
+/* ---------- permission mode + usage dial ---------- */
+.meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-top: 4px; }
+#perm { background: var(--bg-2); color: var(--muted); border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px; font-size: 12px; max-width: 70%; }
+#perm:hover, #perm:focus-visible { color: var(--text); }
+.dial { display: flex; align-items: center; gap: 5px; background: none; border: 0; border-radius: 8px; padding: 3px 6px; cursor: pointer; color: var(--muted); font-size: 12px; }
+.dial:hover { background: var(--bg-2); color: var(--text); }
+.dial svg { width: 16px; height: 16px; transform: rotate(-90deg); fill: none; stroke-width: 3; }
+.dial .track { stroke: var(--line); }
+.dial .arc { stroke: var(--accent); stroke-dasharray: 0 100; stroke-linecap: round; }
+.dial.warn .arc { stroke: var(--error); }
+.dial.warn { color: var(--error); }
+#usage-pop { white-space: pre-wrap; margin-top: 4px; padding: 6px 8px; font-size: 11.5px; color: var(--muted); background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; }
