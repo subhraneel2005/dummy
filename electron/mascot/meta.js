@@ -9,7 +9,11 @@ permSel.addEventListener("change", () => window.companion.setPermission(permSel.
 const ear = document.getElementById("ear");
 window.companion.onPrefs((p) => {
   if (p.permission) permSel.value = p.permission;
-  if ("listening" in p) ear.hidden = !p.listening; // the microphone is open for the name: always visible
+  if ("listening" in p) {
+    ear.hidden = !p.listening; // the microphone is open for the name: always visible
+    // inside a button an icon's own label is not read: the button's name says it
+    document.getElementById("mascot").setAttribute("aria-label", p.listening ? "Ask the companion (listening for your name)" : "Ask the companion");
+  }
 });
 
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });

@@ -1182,9 +1182,10 @@ def serve():
                 if any(f'"{k}"' in line for k in ("question", "transcribe", "act", "history", "chats", "delete_chat")):
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
-        brain.drop()
-        if brain.config.get("chat_days") == -1:
-            forget_unstarred()
+        with brain.lock:  # a summary being written finishes first (or finds its chat gone)
+            brain.drop()
+            if brain.config.get("chat_days") == -1:
+                forget_unstarred()
 
 
 def status():
@@ -1434,10 +1435,10 @@ def selftest():
 
 
 def selftest_privacy():
-    global USAGE, CHATS, MIRROR
-    saved = (USAGE, CHATS, MIRROR)
-    with tempfile.TemporaryDirectory() as t:
-        USAGE, CHATS, MIRROR = t + "/usage.json", t + "/chats", t + "/mirror"
+    global USAGE, CHATS, MIRROR, LOGS, TIMINGS
+    saved = (USAGE, CHATS, MIRROR, LOGS, TIMINGS)
+    with tempfile.TemporaryDirectory() as t:  # clear("cache") deletes logs too: every path it touches is the temp one
+        USAGE, CHATS, MIRROR, LOGS, TIMINGS = t + "/usage.json", t + "/chats", t + "/mirror", t + "/logs", t + "/timings.log"
         try:
             usage_add("m")
             assert oct(os.stat(USAGE).st_mode & 0o777) == "0o600", oct(os.stat(USAGE).st_mode)
@@ -1453,7 +1454,7 @@ def selftest_privacy():
             body = json.dumps({"error": {"code": 503, "message": "This model is\n currently experiencing high demand.", "status": "UNAVAILABLE"}})
             assert _api_reason(body) == "This model is currently experiencing high demand." and _api_reason("<html>secret</html>") == "request failed"
         finally:
-            USAGE, CHATS, MIRROR = saved
+            USAGE, CHATS, MIRROR, LOGS, TIMINGS = saved
 
 
 def selftest_launch():

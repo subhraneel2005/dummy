@@ -288,8 +288,10 @@ function pet() {
   if (!annoyed) hearts();
   const state = art.dataset.state;
   if (busy) return;
-  if (REDUCED) {
-    Mascot.set(art, annoyed ? "annoyed" : "celebrate");
+  if (REDUCED) { // a still pose, then back to the one it was in
+    const pose = annoyed ? "annoyed" : "celebrate";
+    Mascot.set(art, pose);
+    setTimeout(() => art.dataset.state === pose && Mascot.set(art, state === "sleep" ? "idle" : state), 1350);
     return;
   }
   Mascot.play(art, annoyed ? "annoyed" : "double-jump", 1300);
@@ -345,8 +347,7 @@ function startHandsFree() {
   wakeFlow = true;
   if (form.hidden) toggle();
   handsFree = true;
-  micBtn.click();
-  setTimeout(() => { if (handsFree) { handsFree = false; wakeEnd(); } }, 3000); // the recorder never started (no microphone)
+  micBtn.click(); // every way the recording can fail to start ends the flow itself (wakeEnd in the handler)
 }
 let handsFree = false; // read by the microphone button for the one recording the name started
 // the recording ends after ~1.2 s of quiet once speech was heard; nothing heard in 6 s (or 15 s in all) ends it too
@@ -357,13 +358,15 @@ function watchSilence(stream, stop) {
   ctx.createMediaStreamSource(stream).connect(analyser);
   const buf = new Uint8Array(analyser.fftSize);
   const state = { heard: false, close() { clearInterval(timer); ctx.close().catch(() => {}); } };
-  let quiet = 0, t = 0;
+  let quiet = 0, t = 0, floor = 1;
   const timer = setInterval(() => {
     analyser.getByteTimeDomainData(buf);
     let sum = 0;
     for (const v of buf) { const d = (v - 128) / 128; sum += d * d; }
     t += 100;
-    if (Math.sqrt(sum / buf.length) > 0.03) { state.heard = true; quiet = 0; } else quiet += 100;
+    const level = Math.sqrt(sum / buf.length);
+    if (t <= 500) floor = Math.min(floor, level); // the first half second sets the room's own noise
+    if (t > 500 && level > Math.max(0.012, floor * 2.5)) { state.heard = true; quiet = 0; } else quiet += 100;
     if ((state.heard && quiet >= 1200) || (!state.heard && t >= 6000) || t >= 15000) { clearInterval(timer); stop(); }
   }, 100);
   return state;
@@ -645,14 +648,13 @@ async function stroll() {
   return true;
 }
 const GAP = { calm: [45000, 75000], normal: [6000, 12000], lively: [3000, 6000] }; // while you use the laptop
-function idle() {
-  if (REDUCED) return;
+function idle() { // under reduced motion it still runs: the mascot must fall asleep (CPU), it just never plays or walks
   const active = Date.now() - lastActive < 60000;
   const [lo, hi] = active ? GAP[prefs.activity] ?? GAP.normal : [30000, 50000];
   idleTimer = setTimeout(async () => {
     if (free() && Date.now() >= walkingUntil) {
       if (Date.now() - Math.max(lastUse, lastActive) > SLEEP_AFTER) Mascot.set(art, "sleep");
-      else {
+      else if (!REDUCED) {
         const strolled = Math.random() < 0.4 && (await stroll());
         if (!REDUCED && !strolled) Mascot.play(art, pick(MOVES), 2600);
       }
@@ -664,11 +666,10 @@ idle();
 const motionChanged = (event) => {
   REDUCED = event.matches;
   if (REDUCED) {
-    clearTimeout(idleTimer);
     clearInterval(waveTimer);
     cancelClimb();
     walkingUntil = 0;
-  } else idle();
+  }
 };
 if (motionQuery.addEventListener) motionQuery.addEventListener("change", motionChanged);
 else motionQuery.addListener(motionChanged);

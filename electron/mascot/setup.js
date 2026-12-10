@@ -322,9 +322,13 @@ async function save() {
 }
 
 // everything is off until the stored settings have loaded: saving the page's initial values would overwrite them
+let listenInstalled = false;
 const setBusy = (off) => {
   document.querySelectorAll("input, select, button").forEach((el) => (el.disabled = off));
-  if (!off) syncDisabled();
+  if (!off) {
+    syncDisabled();
+    $("wake").disabled = !listenInstalled; // without the local listener the switch stays unavailable
+  }
 };
 
 async function load() {
@@ -344,7 +348,8 @@ async function load() {
   $("dailyLimit").value = settings.dailyLimit ? String(settings.dailyLimit) : "";
   $("wake").checked = Boolean(settings.wake);
   $("wakeNames").value = settings.wakeNames ?? "claude";
-  $("wake").disabled = !data.listen?.installed;
+  listenInstalled = Boolean(data.listen?.installed);
+  $("wake").disabled = !listenInstalled;
   $("wake-state").textContent = !data.listen?.installed
     ? "Needs the local listener (a small speech model, about 48 MB). Install it once with: sh electron/scripts/install-listener.sh"
     : ({ listening: "Listening for the name.", paused: "Listening (paused while you talk).", starting: "Starting…", error: "Could not start: check the microphone.", off: "Off.", missing: "Not installed." })[data.listen.state] ?? "";

@@ -63,6 +63,10 @@ function spawnListener() {
   const child = spawn("python3", ["-B", script, "serve", "--names", want.join(","), "--libs", libs, "--model", model], { stdio: ["pipe", "pipe", "ignore"] });
   proc = child;
   child.stdin.on("error", () => {});
+  child.on("error", () => { // python3 could not start: "exit" never comes
+    if (proc === child) proc = null;
+    set("error");
+  });
   createInterface({ input: child.stdout }).on("line", (line) => {
     try {
       const m = JSON.parse(line) as { ready?: boolean; wake?: string; error?: string };

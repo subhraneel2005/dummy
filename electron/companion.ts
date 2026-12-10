@@ -1,7 +1,7 @@
 // Floating mascot + tray + setup. Talks only to pii/brain.py, which does the redaction and the sandboxing.
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
@@ -529,6 +529,20 @@ function cleanModels(raw: unknown): Settings["models"] {
   return out;
 }
 
+// Chat retention "when Clawd quits or sleeps": the unstarred chats go (done here, not by the brain, which may be
+// stopped before it can)
+function forgetChats() {
+  if (settings.chatDays !== -1) return;
+  try {
+    for (const n of readdirSync(CHATS_DIR)) {
+      if (!n.endsWith(".json")) continue;
+      let starred = false;
+      try { starred = JSON.parse(readFileSync(join(CHATS_DIR, n), "utf8")).starred === true; } catch {}
+      if (!starred) unlinkSync(join(CHATS_DIR, n));
+    }
+  } catch {}
+}
+
 // ---------- listening for the name: only while it is switched on, the companion is awake and the recogniser is installed ----------
 let wakeTimer: NodeJS.Timeout | null = null;
 function syncListener() {
@@ -538,7 +552,8 @@ function syncListener() {
 listenHooks(
   () => { // the name was heard
     if (!on || !win || busy) return resumeListening();
-    win.showInactive();
+    win.show(); // focused: Escape (the 3 s cancel) must reach the page, not the app you were in
+    win.focus();
     win.webContents.send("command", "wake");
     if (wakeTimer) clearTimeout(wakeTimer);
     wakeTimer = setTimeout(resumeListening, 120_000); // the page says when it is done; this is the backstop
@@ -594,6 +609,7 @@ function setOn(next: boolean) {
     win?.destroy();
     if (speaker) speak("");
     stopBrain();
+    forgetChats();
   }
   applySettings(settings); // starts or stops the Claude Code watcher
 }
@@ -1001,6 +1017,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
+    forgetChats();
     stopListening();
     abortAct();
     void setScreenMode(false);
