@@ -6,7 +6,11 @@ const dialText = document.getElementById("usage-text");
 const usagePop = document.getElementById("usage-pop");
 
 permSel.addEventListener("change", () => window.companion.setPermission(permSel.value));
-window.companion.onPrefs((p) => { if (p.permission) permSel.value = p.permission; });
+const ear = document.getElementById("ear");
+window.companion.onPrefs((p) => {
+  if (p.permission) permSel.value = p.permission;
+  if ("listening" in p) ear.hidden = !p.listening; // the microphone is open for the name: always visible
+});
 
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 function inHours(ms) {

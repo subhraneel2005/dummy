@@ -86,6 +86,17 @@
   </fieldset>
 
   <fieldset>
+    <legend>Hands-free</legend>
+    <label><input type="checkbox" id="wake"> Listen for my name, then take a spoken request</label>
+    <label class="row"><span>Name(s) to answer to</span><input id="wakeNames" maxlength="80" placeholder="claude, clawed" autocomplete="off" spellcheck="false"></label>
+    <small id="wake-state" class="muted"></small>
+    <small class="muted">The sound is checked on this computer by a small speech model: nothing is recorded or sent while it waits,
+      and the microphone indicator stays on while this is on. After the name, wait for the ear, then speak; what you said is shown
+      for 3 seconds (Escape cancels) and then asked or done. The request itself is written down by Gemini (needs a key). Names
+      must be words the model knows; very short names mishear more. It cannot hear over loud music.</small>
+  </fieldset>
+
+  <fieldset>
     <legend>Chats and data</legend>
     <label class="row"><span>Delete chats not opened for</span>
       <select id="chatDays">

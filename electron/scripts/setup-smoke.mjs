@@ -24,10 +24,10 @@ app.whenReady().then(async () => {
   check("models are added once each, in the order added", JSON.stringify(await orderText()) === '["gemini-flash-latest","gemini-flash-lite-latest"]', JSON.stringify(await orderText()));
   await js(`document.querySelectorAll('#model-order-list button[data-dir="down"]')[0].click()`);
   check("Down moves a model below the next", JSON.stringify(await orderText()) === '["gemini-flash-lite-latest","gemini-flash-latest"]', JSON.stringify(await orderText()));
-  await js(`document.getElementById('dailyLimit').value = '250'; document.getElementById('save').click()`);
+  await js(`document.getElementById('dailyLimit').value = '250'; document.getElementById('wake').checked = true; document.getElementById('wakeNames').value = 'hey, claude'; document.getElementById('save').click()`);
   await wait(200);
   const save = await js(`window.__calls().find(c => c[0] === 'save')`);
-  check("Save sends the order and the limit, and no key text", save && JSON.stringify(save[1]) === '[{"keyId":"k1","model":"gemini-flash-lite-latest"},{"keyId":"k1","model":"gemini-flash-latest"}]' && save[2] === 250 && save[3] === "", JSON.stringify(save));
+  check("Save sends the order and the limit, and no key text", save && JSON.stringify(save[1]) === '[{"keyId":"k1","model":"gemini-flash-lite-latest"},{"keyId":"k1","model":"gemini-flash-latest"}]' && save[2] === 250 && save[3] === "" && save[4] === true && save[5] === "hey, claude", JSON.stringify(save));
   console.log(failures.length ? `${failures.length} FAILED` : "all ok");
   app.exit(failures.length ? 1 : 0);
 });

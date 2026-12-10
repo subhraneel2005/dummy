@@ -165,9 +165,43 @@ Only what you use often; everything else is in **Settings…**.
 
 - **Clawd · backend · state**: which brain answers and whether it is ready, working or asleep.
 - **Open Clawd · New chat · Speak · Control screen**: the same as the shortcuts and the panel's buttons.
+- **Listen for “name”**: the hands-free switch (below); only offered once the local listener is installed.
 - **Sleep / Wake up**: Sleep closes the mascot, stops the brain and any running plan, and ends control mode; only
   the icon stays.
 - **Settings…**: the Setup window (below). **Quit**.
+
+## Hands-free: call Clawd by a name
+
+Switch on **Listen for my name** (Settings → Hands-free, or the tray) and choose the name(s) Clawd answers to (default
+"claude"; letters only, up to five). Say the name, wait for the ear, then speak your request; Clawd stops recording when
+you stop talking, shows what it heard for 3 seconds (**Escape cancels**), then asks it, or does it on the screen if
+Control is on (so in Auto a misheard request would act: that is why the 3-second pause is there).
+
+- **Private by design.** The name is spotted by a small speech model (Vosk) running here: `pii/listen.py` reads the
+  microphone with `arecord`, skips silence with a loudness check (a quiet room costs about 0.005% of one core;
+  loud music keeps it busy, about 5%), and only the recogniser's "was the name said" ever leaves it. Nothing is
+  recorded to disk, nothing the recogniser hears is logged, and no audio is sent anywhere until the name is heard and you
+  speak a request (that recording goes to Gemini like the Speak button). The mascot shows an **ear mark** while the
+  microphone is open for the name, and GNOME's microphone indicator stays on. It stops on Sleep, Quit or the switch.
+- **Install once** (about 48 MB: the vosk package from pypi.org and the small English model from alphacephei.com,
+  into `~/.local/share/claude-companion/listen`, nothing system-wide): `sh electron/scripts/install-listener.sh`.
+- The name must be a word the model knows ("claude" is; "clawd" is not: Setup says so and offers other spellings;
+  "claude, clawed" is a good pair). Short names mishear more. Needs a Gemini key for the spoken request itself.
+- Tests: `npm run test:voice` (the whole flow with a fake microphone), the listener selftest in `npm run test:act`.
+
+## Accessibility
+
+Reduced motion (`prefers-reduced-motion`) stops walking, climbing, confetti and the idle play; the panel and cards
+have screen-reader roles and labels (answers are announced, an approval card is an alert dialog and takes focus when
+its 0.6 s guard ends), icon-only buttons are labelled, focus is always visible, **Escape** closes the panel (or Denies
+a waiting card), and the panel's text scales with the system font size.
+
+## Privacy summary
+
+Redacted before leaving: your details in prompts, notes and saved chats. Not redacted: a screenshot (Control and the
+Screen button) and a voice recording. Stored: chats (redacted, 0600; choose how long, or **when Clawd quits or sleeps**),
+usage counts, timings. Logged: timings, counts and model names only. API errors shown to you carry Google's short
+reason, never the raw reply. **Clear cache** also removes the usage counts.
 
 ## Settings (Setup window)
 
@@ -218,7 +252,7 @@ In the panel: Enter sends, Shift+Enter adds a line, Esc closes.
 
 ## Resource use
 
-The model is not started at launch. It starts when you open the input, while you type, and stops after 10 idle minutes; `agy` alone holds about 250 MB.
+The model is not started at launch. The cursor is checked 8 times a second only while it moves, then less and less often (about once a second when still); the listener skips silence. It starts when you open the input, while you type, and stops after 10 idle minutes; `agy` alone holds about 250 MB.
 
 Other measures:
 - GPU off (software compositing).

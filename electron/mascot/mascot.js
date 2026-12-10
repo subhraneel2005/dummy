@@ -20,7 +20,8 @@ const shotChip = $("shot-chip");
 const speakBtn = $("speak");
 const remindBox = $("remind");
 const SLEEP_AFTER = 10 * 60 * 1000; // asleep: no walking, no eye-follow, near-zero CPU
-const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const motionQuery = matchMedia("(prefers-reduced-motion: reduce)");
+let REDUCED = motionQuery.matches;
 
 Mascot.mount(art);
 
@@ -53,6 +54,7 @@ let typing = 0;
 
 function setBusy(value) {
   busy = value;
+  if (!value && wakeAsked) wakeEnd(); // the spoken request is finished: the listener may hear the name again
   document.body.classList.toggle("busy", value);
   sendBtn.disabled = value;
 }
@@ -65,7 +67,8 @@ function touch() {
   lastUse = Date.now();
   if (art.dataset.state === "sleep") {
     rest();
-    Mascot.play(art, "hop"); // waking up: a small stretch-jump
+    if (REDUCED) Mascot.set(art, "idle");
+    else Mascot.play(art, "hop"); // waking up: a small stretch-jump
   }
 }
 
@@ -91,8 +94,10 @@ window.companion.onAnchor((h, v, avail) => {
 
 // the panel shows while the input or a card is open; with only a card it is compact (no header or chat)
 function syncPanel() {
+  const wasOpen = !panel.hidden;
   panel.classList.toggle("compact", form.hidden);
   panel.hidden = form.hidden && remindBox.hidden && $("act").hidden;
+  if (wasOpen && panel.hidden) mascot.focus();
   fitWindow();
 }
 // closing: the whole panel fades out first, then its content goes and the window shrinks
@@ -237,7 +242,7 @@ function speak(text) {
   setTimeout(() => {
     if (id !== typing) return;
     rest();
-    Mascot.play(art, "hop");
+    if (!REDUCED) Mascot.play(art, "hop");
   }, REDUCED ? 0 : Math.min(2600, 500 + text.length * 6));
 }
 
@@ -254,14 +259,20 @@ mascot.addEventListener("click", (e) => {
   if (e.detail === 1) clickTimer = setTimeout(toggle, 250);
 });
 // five pixel hearts float up and fade (clawd-pet's petting), drawn by CSS, removed after their 1.2 s
-const HEART = '<svg viewBox="0 0 7 6" shape-rendering="crispEdges"><path d="M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z"/></svg>';
 function hearts() {
   if (REDUCED) return;
   const box = $("hearts");
   for (let i = 0; i < 5; i++) {
     const h = document.createElement("span");
     h.className = "heart";
-    h.innerHTML = HEART; // fixed markup from this file
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 7 6");
+    svg.setAttribute("shape-rendering", "crispEdges");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M1 0h2v1h1V0h2v1h1v2H6v1H5v1H4v1H3V5H2V4H1V3H0V1h1z");
+    svg.append(path);
+    h.append(svg);
     h.style.left = 12 + i * 16 + Math.random() * 6 + "%";
     h.style.setProperty("--dx", (Math.random() * 24 - 12).toFixed(0) + "px");
     h.style.animationDelay = i * 90 + "ms";
@@ -277,6 +288,10 @@ function pet() {
   if (!annoyed) hearts();
   const state = art.dataset.state;
   if (busy) return;
+  if (REDUCED) {
+    Mascot.set(art, annoyed ? "annoyed" : "celebrate");
+    return;
+  }
   Mascot.play(art, annoyed ? "annoyed" : "double-jump", 1300);
   // back to the pose it was in (at the laptop, listening...) once the reaction is over
   setTimeout(() => art.dataset.state === state && state !== "idle" && Mascot.set(art, state), 1350);
@@ -310,6 +325,57 @@ window.companion.onCommand((cmd) => {
   if (form.hidden) toggle();
   if (cmd === "speak") micBtn.click();
   if (cmd === "screenshot") shotBtn.click();
+  if (cmd === "wake") startHandsFree();
+});
+
+// ---------- hands-free: the name was heard (the listener runs on this computer; no audio left it) ----------
+// Say the name, wait for the ear, then speak. The recording stops by itself when you stop talking, what was heard is
+// shown for 3 seconds (Escape cancels) and then asked or acted on like any spoken request.
+let wakeFlow = false; // this request came from the name: the listener stays paused until it is over
+let wakeAsked = false;
+let wakeCountdown = null;
+function wakeEnd() {
+  wakeAsked = false;
+  if (!wakeFlow) return;
+  wakeFlow = false;
+  window.companion.listenResume();
+}
+function startHandsFree() {
+  if (wakeFlow || busy || recorder || micStarting) return window.companion.listenResume();
+  wakeFlow = true;
+  if (form.hidden) toggle();
+  handsFree = true;
+  micBtn.click();
+  setTimeout(() => { if (handsFree) { handsFree = false; wakeEnd(); } }, 3000); // the recorder never started (no microphone)
+}
+let handsFree = false; // read by the microphone button for the one recording the name started
+// the recording ends after ~1.2 s of quiet once speech was heard; nothing heard in 6 s (or 15 s in all) ends it too
+function watchSilence(stream, stop) {
+  const ctx = new AudioContext();
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 1024;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const buf = new Uint8Array(analyser.fftSize);
+  const state = { heard: false, close() { clearInterval(timer); ctx.close().catch(() => {}); } };
+  let quiet = 0, t = 0;
+  const timer = setInterval(() => {
+    analyser.getByteTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) { const d = (v - 128) / 128; sum += d * d; }
+    t += 100;
+    if (Math.sqrt(sum / buf.length) > 0.03) { state.heard = true; quiet = 0; } else quiet += 100;
+    if ((state.heard && quiet >= 1200) || (!state.heard && t >= 6000) || t >= 15000) { clearInterval(timer); stop(); }
+  }, 100);
+  return state;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !wakeCountdown) return;
+  clearTimeout(wakeCountdown);
+  wakeCountdown = null;
+  input.value = "";
+  say("Cancelled.");
+  rest();
+  wakeEnd();
 });
 window.companion.onNotice((text) => say(text, "error"));
 window.companion.onNewChat(() => {
@@ -372,7 +438,7 @@ const endDrag = (e) => {
     window.companion.dragEnd();
     mascot.classList.remove("dragging");
     suppressClick = Date.now() + 300; // the release that ends a drag is not a click
-    if (!busy && free()) Mascot.play(art, "hop");
+    if (!busy && free() && !REDUCED) Mascot.play(art, "hop");
   }
   drag = null;
 };
@@ -383,7 +449,7 @@ window.companion.onLook((x, y) => {
   lastActive = Date.now();
   if (art.dataset.state === "sleep" && !busy) { // you are back: wake up with a stretch
     Mascot.set(art, "idle");
-    Mascot.play(art, "stretch", 1300);
+    if (!REDUCED) Mascot.play(art, "stretch", 1300);
     return;
   }
   if (!mascotBox) return;
@@ -426,10 +492,12 @@ async function listChats() {
     star.className = "icon star" + (c.starred ? " on" : "");
     star.textContent = c.starred ? "★" : "☆";
     star.title = c.starred ? "Starred: kept forever (click to unstar)" : "Star: keep this chat forever";
+    star.setAttribute("aria-label", c.starred ? "Unstar this chat" : "Star this chat");
     star.addEventListener("click", () => {
       c.starred = !c.starred;
       window.companion.starChat(c.id, c.starred);
       star.textContent = c.starred ? "★" : "☆";
+      star.setAttribute("aria-label", c.starred ? "Unstar this chat" : "Star this chat");
       star.classList.toggle("on", c.starred);
     });
     const del = document.createElement("button");
@@ -437,17 +505,20 @@ async function listChats() {
     del.className = "icon";
     del.textContent = "🗑";
     del.title = "Delete this chat (click twice)";
+    del.setAttribute("aria-label", "Delete this chat");
     del.addEventListener("click", async () => {
       if (!del.classList.contains("armed")) { // a second click within 3 s confirms
         del.classList.add("armed");
         del.textContent = "Delete?";
-        return setTimeout(() => { del.classList.remove("armed"); del.textContent = "🗑"; }, 3000);
+        del.setAttribute("aria-label", "Confirm delete this chat");
+        return setTimeout(() => { del.classList.remove("armed"); del.textContent = "🗑"; del.setAttribute("aria-label", "Delete this chat"); }, 3000);
       }
       const r = await window.companion.deleteChat(c.id);
       if (!r.ok) { // the file could not be removed: keep the row, say so
         del.classList.remove("armed");
         del.textContent = "Failed";
-        return setTimeout(() => (del.textContent = "🗑"), 2500);
+        del.setAttribute("aria-label", "Delete failed; try again");
+        return setTimeout(() => { del.textContent = "🗑"; del.setAttribute("aria-label", "Delete this chat"); }, 2500);
       }
       if (c.id === currentChat) { currentChat = null; draft = true; historyEpoch++; clearChat(); }
       row.remove();
@@ -500,7 +571,16 @@ $("new").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => {
   touch();
-  if (e.key === "Escape" && !form.hidden) toggle();
+  if (e.key === "Escape") {
+    const actBox = $("act");
+    if (!actBox.hidden) { e.preventDefault(); $("act-no").click(); }
+    else if (!panel.hidden) {
+      e.preventDefault();
+      if (!form.hidden) toggle();
+      else if (!remindBox.hidden) closeRemind(false);
+      else { setOpen(false); mascot.focus(); }
+    }
+  }
 });
 // Enter sends, Shift+Enter makes a new line
 input.addEventListener("keydown", (e) => {
@@ -518,8 +598,9 @@ window.companion.onClaude((mood) => {
   clearInterval(waveTimer);
   if (art.dataset.state === "sleep") { Mascot.set(art, "idle"); }
   const ok = () => !busy && form.hidden && art.dataset.state === "idle" && Date.now() >= walkingUntil;
-  if (mood === "done" && ok()) Mascot.play(art, "celebrate", 1300);
+  if (mood === "done" && ok() && !REDUCED) Mascot.play(art, "celebrate", 1300);
   if (mood === "ask") {
+    if (REDUCED) return;
     let n = 0;
     const call = () => (++n > 6 ? clearInterval(waveTimer) : ok() && Mascot.play(art, "wave", 1300));
     call();
@@ -537,14 +618,16 @@ const MOVES = ["look-around", "sway", "hop", "juggle", "stretch", "sweep", "cond
 const free = () => !busy && panel.hidden && art.dataset.state === "idle";
 let walkingUntil = 0;
 let climbTimers = [];
+let idleTimer = 0;
 function cancelClimb() {
   climbTimers.forEach(clearTimeout);
   climbTimers = [];
   art.classList.remove("climb-left", "climb-right");
 }
 async function stroll() {
+  if (REDUCED) return false;
   const walk = await window.companion.stroll(); // null when walking is off or there is no room
-  if (!walk || !free()) return false;
+  if (REDUCED || !walk || !free()) return false;
   walkingUntil = Date.now() + walk.ms;
   if (walk.climb) { // up the screen edge, a look around up there, and back down
     art.classList.add("climb-" + walk.climb);
@@ -562,17 +645,33 @@ async function stroll() {
   return true;
 }
 const GAP = { calm: [45000, 75000], normal: [6000, 12000], lively: [3000, 6000] }; // while you use the laptop
-(function idle() {
+function idle() {
+  if (REDUCED) return;
   const active = Date.now() - lastActive < 60000;
   const [lo, hi] = active ? GAP[prefs.activity] ?? GAP.normal : [30000, 50000];
-  setTimeout(async () => {
+  idleTimer = setTimeout(async () => {
     if (free() && Date.now() >= walkingUntil) {
       if (Date.now() - Math.max(lastUse, lastActive) > SLEEP_AFTER) Mascot.set(art, "sleep");
-      else if (!(Math.random() < 0.4 && (await stroll()))) Mascot.play(art, pick(MOVES), 2600);
+      else {
+        const strolled = Math.random() < 0.4 && (await stroll());
+        if (!REDUCED && !strolled) Mascot.play(art, pick(MOVES), 2600);
+      }
     }
     idle();
   }, lo + Math.random() * (hi - lo));
-})();
+}
+idle();
+const motionChanged = (event) => {
+  REDUCED = event.matches;
+  if (REDUCED) {
+    clearTimeout(idleTimer);
+    clearInterval(waveTimer);
+    cancelClimb();
+    walkingUntil = 0;
+  } else idle();
+};
+if (motionQuery.addEventListener) motionQuery.addEventListener("change", motionChanged);
+else motionQuery.addListener(motionChanged);
 
 // ---------- reminders: Clawd waves to call you, then shows a small card ----------
 window.companion.onRemind((kind) => {
@@ -581,7 +680,7 @@ window.companion.onRemind((kind) => {
   $("remind-text").textContent = pick([
     "Time for a glass of water 💧", "Hydration check! Drink some water.", "Water break: a few sips?"]);
   remindBox.hidden = false;
-  if (!busy) Mascot.play(art, "wave", 1200);
+  if (!busy && !REDUCED) Mascot.play(art, "wave", 1200);
 });
 function closeRemind(later) {
   window.companion.reminded(later);
@@ -591,8 +690,10 @@ function closeRemind(later) {
 $("remind-done").addEventListener("click", () => {
   closeRemind(false);
   if (busy) return;
-  Mascot.play(art, "drink", 2400);
-  setTimeout(() => free() && Mascot.play(art, "celebrate", 1200), 2500); // confetti for drinking up
+  if (!REDUCED) {
+    Mascot.play(art, "drink", 2400);
+    setTimeout(() => free() && Mascot.play(art, "celebrate", 1200), 2500); // confetti for drinking up
+  }
 });
 $("remind-later").addEventListener("click", () => closeRemind(true));
 
@@ -674,27 +775,39 @@ micBtn.addEventListener("click", async () => {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
     micStarting = false;
-    return say("No microphone available (or access was refused).", "error");
+    say("No microphone available (or access was refused).", "error");
+    return wakeEnd();
   }
   const chunks = [];
-  let rec;
+  const hands = handsFree;
+  handsFree = false;
+  let rec, quietWatch = null;
   try {
     rec = new MediaRecorder(stream);
   } catch {
     stream.getTracks().forEach((t) => t.stop()); // never leave an acquired microphone open
     micStarting = false;
-    return say("Could not start recording.", "error");
+    say("Could not start recording.", "error");
+    return wakeEnd();
   }
   recorder = rec;
   micStarting = false;
   const stopTimer = setTimeout(() => rec.state !== "inactive" && rec.stop(), 60000); // at most a minute: this recorder's own
+  if (hands) quietWatch = watchSilence(stream, () => rec.state !== "inactive" && rec.stop());
   rec.ondataavailable = (e) => chunks.push(e.data);
   rec.onstop = async () => {
     clearTimeout(stopTimer);
+    const spoke = !quietWatch || quietWatch.heard; // a hands-free recording in which nobody spoke is not sent anywhere
+    quietWatch?.close();
     stream.getTracks().forEach((t) => t.stop());
     if (recorder === rec) recorder = null;
     micBtn.classList.remove("live");
     micBtn.querySelector("span").textContent = "Speak";
+    if (!spoke) { // the name was heard but nothing followed
+      rest();
+      say("I didn't hear a request.");
+      return wakeEnd();
+    }
     const draftBefore = input.value; // the composer stays editable while the recording is written down
     setBusy(true);
     Mascot.set(art, "think");
@@ -707,13 +820,24 @@ micBtn.addEventListener("click", async () => {
     }
     setBusy(false);
     rest();
-    if (r.error) return say(r.error, "error");
+    if (r.error) { say(r.error, "error"); return wakeEnd(); }
     const heard = r.text?.trim();
-    if (!heard) return say("I didn't hear anything.");
+    if (!heard) { say("I didn't hear anything."); return wakeEnd(); }
     if (input.value !== draftBefore) { // the user typed meanwhile: never replace or send their draft
-      return say(`I heard: “${heard}”\n\nYour typed text was left as it is.`);
+      say(`I heard: “${heard}”\n\nYour typed text was left as it is.`);
+      return wakeEnd();
     }
     input.value = heard;
+    if (hands) { // a request started by voice alone: a short pause to cancel before it is asked or acted on
+      say(`Heard: “${heard}”\nDoing it in 3 seconds. Press Escape to cancel.`);
+      wakeCountdown = setTimeout(() => {
+        wakeCountdown = null;
+        wakeAsked = true; // setBusy(false) after the answer ends the flow
+        form.requestSubmit();
+        if (!busy) wakeEnd(); // nothing started (an empty or refused request)
+      }, 3000);
+      return;
+    }
     form.requestSubmit();
   };
   try {
@@ -722,12 +846,13 @@ micBtn.addEventListener("click", async () => {
     clearTimeout(stopTimer); // nothing recorded: put everything back and let the microphone go
     stream.getTracks().forEach((t) => t.stop());
     if (recorder === rec) recorder = null;
-    return say("Could not start recording.", "error");
+    say("Could not start recording.", "error");
+    return wakeEnd();
   }
   micBtn.classList.add("live");
   micBtn.querySelector("span").textContent = "Stop";
   Mascot.set(art, "listen");
-  say("Listening… click Stop when done.");
+  say(hands ? "Yes? I'm listening…" : "Listening… click Stop when done.");
 });
 
 // 16 kHz mono 16-bit WAV (Gemini does not take Chromium's WebM); after dummy's renderer/lib/wav.ts

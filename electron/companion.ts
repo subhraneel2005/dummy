@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
+import { cleanNames, listenHooks, listenInstalled, listenState, resumeListening, startListening, stopListening, usableNames } from "./companion-listen.js";
 import { abortAct, act, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
   addKey, fetchModels, hasSecret, isFirstRun, listKeys, loadSettings, readKey, readSecret, removeKey, renameKey, saveSecret,
@@ -154,7 +155,8 @@ function sendAnchor() {
 }
 // what the page needs to know: how lively to be, whether control-screen mode is on
 function sendPrefs() {
-  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn(), permission: settings.permission });
+  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn(), permission: settings.permission,
+    listening: listenState() === "listening" || listenState() === "paused" }); // the ear mark: the microphone is open for the name
 }
 
 function fit(width: number, height: number, open: boolean, form: boolean) {
@@ -527,6 +529,23 @@ function cleanModels(raw: unknown): Settings["models"] {
   return out;
 }
 
+// ---------- listening for the name: only while it is switched on, the companion is awake and the recogniser is installed ----------
+let wakeTimer: NodeJS.Timeout | null = null;
+function syncListener() {
+  if (settings.wake && on && listenInstalled()) startListening(cleanNames(settings.wakeNames));
+  else stopListening();
+}
+listenHooks(
+  () => { // the name was heard
+    if (!on || !win || busy) return resumeListening();
+    win.showInactive();
+    win.webContents.send("command", "wake");
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = setTimeout(resumeListening, 120_000); // the page says when it is done; this is the backstop
+  },
+  () => { sendPrefs(); buildMenu(); },
+);
+
 function applySettings(next: Settings) {
   setPermission(next.permission);
   const waterWas = settings.water && Boolean(waterTimer);
@@ -538,6 +557,7 @@ function applySettings(next: Settings) {
   stopWatch = settings.reactClaude && on ? watchClaude((mood) => win?.webContents.send("claude-activity", mood)) : null;
   sendPrefs();
   buildMenu();
+  syncListener();
 }
 
 // ---------- start at login: a standard XDG autostart entry, written or removed from the tray ----------
@@ -597,6 +617,8 @@ function buildMenu() {
     { label: "New chat", enabled: on && !busy, click: () => { newChat(); win?.webContents.send("new-chat"); } },
     { label: "Speak", enabled: on, click: () => sendCommand("speak") },
     { label: "Control screen", type: "checkbox", checked: screenModeOn(), enabled: on, click: (i) => toggleScreenMode(i.checked) },
+    { label: `Listen for “${cleanNames(settings.wakeNames)[0] ?? "…"}”`, type: "checkbox", checked: settings.wake && listenState() !== "off" && listenState() !== "missing",
+      enabled: on && listenInstalled(), click: (i) => applySettings({ ...settings, wake: i.checked }) },
     { type: "separator" },
     { label: on ? "Sleep (keep only this icon)" : "Wake up", click: () => setOn(!on) },
     { label: "Settings…", click: openSetup },
@@ -625,7 +647,7 @@ function installShortcuts(): Promise<{ ok?: true; message?: string; error?: stri
 }
 
 // a command from a shortcut, the tray or a second launch, carried out by the page
-function sendCommand(cmd: "toggle" | "speak" | "screenshot") {
+function sendCommand(cmd: "toggle" | "speak" | "screenshot" | "wake") {
   if (!win) return;
   win.showInactive();
   win.webContents.send("command", cmd);
@@ -825,6 +847,10 @@ function registerIpc() {
   onMascot("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   handleMascot("companion:speak", () => speak(lastAnswer));
   // permission mode (under the chat) and the usage dial; both read or set only plain values
+  onMascot("companion:listen-resume", () => {
+    if (wakeTimer) clearTimeout(wakeTimer);
+    resumeListening();
+  });
   onMascot("companion:permission", (_event, mode: unknown) => {
     if (mode !== "manual" && mode !== "plan" && mode !== "auto") return;
     settings = { ...settings, permission: mode };
@@ -842,6 +868,7 @@ function registerIpc() {
       settings,
       saved: { claude: hasSecret("claude"), "gemini-api": hasSecret("gemini-api") }, // never the values
       keys: listKeys(), // names and the last four characters only
+      listen: { installed: listenInstalled(), state: listenState() },
       status: await brainStatus(),
       firstRun: isFirstRun(),
       autostart: existsSync(autostartFile),
@@ -894,7 +921,7 @@ function registerIpc() {
     const r = await dialog.showOpenDialog(setupWin!, { properties: ["openDirectory"], defaultPath: settings.vault });
     return r.canceled ? null : r.filePaths[0];
   });
-  ipcMain.handle("setup:save", (event, raw: unknown, secret: unknown) => {
+  ipcMain.handle("setup:save", async (event, raw: unknown, secret: unknown) => {
     if (!fromSetup(event) || typeof raw !== "object" || !raw) return { error: "Bad request." };
     const r = raw as Partial<Settings>;
     const backend: Backend = r.backend === "claude" || r.backend === "gemini-api" ? r.backend : "agy";
@@ -906,6 +933,16 @@ function registerIpc() {
     if (backend !== "agy" && !hasSecret(backend)) {
       return { error: backend === "claude" ? "Paste the token from `claude setup-token` first." : "Paste your Gemini API key first." };
     }
+    // the name must be a word the local recogniser knows, else it could never be heard
+    let wakeOk = false, wakeNames = settings.wakeNames, note = "";
+    if (r.wake === true && listenInstalled()) {
+      const asked = cleanNames(r.wakeNames), usable = await usableNames(asked);
+      if (!usable.length) return { error: `“${asked.join(", ") || "(nothing)"}” is not a word the speech model knows, so it could never be heard. Try another spelling (for example: claude, clawed).` };
+      wakeOk = true;
+      wakeNames = usable.join(", ");
+      if (usable.length < asked.length) note = `Not heard by the model, so left out: ${asked.filter((n) => !usable.includes(n)).join(", ")}.`;
+    } else if (r.wake === true) return { error: "The local listener is not installed yet: run electron/scripts/install-listener.sh first." };
+    else wakeNames = cleanNames(r.wakeNames).join(", ") || settings.wakeNames;
     applySettings({
       backend,
       model: typeof r.model === "string" ? r.model.trim().slice(0, 100) : "",
@@ -918,12 +955,14 @@ function registerIpc() {
       activity: r.activity === "calm" || r.activity === "lively" ? r.activity : "normal",
       chatDays: [-1, 0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
       models: cleanModels(r.models),
+      wake: wakeOk,
+      wakeNames: wakeNames,
       permission: settings.permission,
       dailyLimit: Math.max(0, Math.min(1_000_000, Math.floor(Number(r.dailyLimit)) || 0)),
     });
     const auto = (raw as { autostart?: unknown }).autostart;
     if (typeof auto === "boolean" && auto !== existsSync(autostartFile)) setAutostart(auto);
-    return { ok: true };
+    return { ok: true, note };
   });
   ipcMain.handle("setup:test", async (event) => {
     if (!fromSetup(event)) return null;
@@ -962,6 +1001,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
+    stopListening();
     abortAct();
     void setScreenMode(false);
     stopWatch?.();

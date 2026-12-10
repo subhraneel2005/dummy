@@ -12,7 +12,7 @@
     --code: #efece4; --shadow: 0 8px 24px rgba(40, 30, 20, .18); --error: #b3261e; color-scheme: light; }
 }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
-body { font: 13.5px/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); }
+body { font: .84375rem/1.5 "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--text); }
 [hidden] { display: none !important; }
 button { font: inherit; color: inherit; }
 svg { display: block; }
@@ -164,13 +164,13 @@ body.busy .dot { background: var(--accent); }
 .tool svg { width: 14px; height: 14px; }
 #shot-chip { margin-left: auto; font-size: 12px; color: var(--muted); }
 #shot-chip button { background: none; border: 0; color: inherit; cursor: pointer; }
-button:focus-visible, .composer:focus-within { outline: none; }
-button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
+button:focus-visible, select:focus-visible, textarea:focus-visible, .chip:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  #panel, #panel.leaving, .reveal > *, .dots i, .heart { animation: none !important; }
-  #art { transition: none; }
-  #mascot, .chip, .send { transition: none; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  #mascot:hover, #mascot:active, #art.climb-right, #art.climb-left, .send:active { transform: none !important; }
 }
 
 /* never taller than the screen's work area (main sends it as --avail): the conversation and the approval text
@@ -194,3 +194,7 @@ button:focus-visible { box-shadow: 0 0 0 2px var(--accent); }
 .dial.warn .arc { stroke: var(--error); }
 .dial.warn { color: var(--error); }
 #usage-pop { white-space: pre-wrap; margin-top: 4px; padding: 6px 8px; font-size: 11.5px; color: var(--muted); background: var(--bg-2); border: 1px solid var(--line); border-radius: 8px; }
+
+/* the ear: shown whenever the microphone is open for the wake name */
+#ear { position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
+#ear::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--bg); }

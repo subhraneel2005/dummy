@@ -19,6 +19,8 @@ export interface Settings {
   chatDays: number; // chats not opened for this long are deleted (0 = never); starred chats are kept
   models: { keyId: string; model: string }[]; // Gemini models in the order to try: the next one answers when one fails
   permission: "manual" | "plan" | "auto"; // how a plan is approved (risky steps always ask)
+  wake: boolean; // listen (on this computer only) for the name below and then take a spoken request
+  wakeNames: string; // the name(s) Clawd answers to, e.g. "claude, clawed"
   dailyLimit: number; // requests per day the usage dial counts against when Google has not said (0 = unknown)
 }
 
@@ -36,6 +38,8 @@ const DEFAULTS: Settings = {
   models: [],
   permission: "plan",
   dailyLimit: 0,
+  wake: false,
+  wakeNames: "claude",
 };
 const settingsFile = () => join(app.getPath("userData"), "companion.json");
 const secretsFile = () => join(app.getPath("userData"), "secrets.json");

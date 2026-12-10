@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const result = $("result");
 let saved = {};
+let lastNote = "";
 let keys = [];
 let order = [];
 let editing = null;
@@ -297,6 +298,8 @@ function collect() {
     model: $("model").value,
     models: order.map(({ keyId, model }) => ({ keyId, model })),
     dailyLimit: Number($("dailyLimit").value) || 0,
+    wake: $("wake").checked,
+    wakeNames: $("wakeNames").value,
     vault: $("vault").value,
     useNotes: $("useNotes").checked,
     reactClaude: $("reactClaude").checked,
@@ -311,6 +314,7 @@ function collect() {
 async function save() {
   const r = await window.setup.save(collect(), $("key").value);
   if (r?.error) return say(r.error, true), false;
+  lastNote = r?.note ?? "";
   const b = backend();
   if (b !== "gemini-api" && $("key").value.trim()) saved[b] = true;
   showKeyBox();
@@ -338,6 +342,12 @@ async function load() {
   document.querySelector(`input[name="backend"][value="${settings.backend}"]`).checked = true;
   $("model").value = settings.model;
   $("dailyLimit").value = settings.dailyLimit ? String(settings.dailyLimit) : "";
+  $("wake").checked = Boolean(settings.wake);
+  $("wakeNames").value = settings.wakeNames ?? "claude";
+  $("wake").disabled = !data.listen?.installed;
+  $("wake-state").textContent = !data.listen?.installed
+    ? "Needs the local listener (a small speech model, about 48 MB). Install it once with: sh electron/scripts/install-listener.sh"
+    : ({ listening: "Listening for the name.", paused: "Listening (paused while you talk).", starting: "Starting…", error: "Could not start: check the microphone.", off: "Off.", missing: "Not installed." })[data.listen.state] ?? "";
   $("vault").value = settings.vault;
   $("useNotes").checked = settings.useNotes;
   $("reactClaude").checked = settings.reactClaude;
@@ -402,7 +412,7 @@ $("browse").addEventListener("click", async () => {
   if (dir) $("vault").value = dir;
 });
 $("save").addEventListener("click", async () => {
-  if (await save()) say("Saved. You can close this window.");
+  if (await save()) say("Saved. You can close this window." + (lastNote ? " " + lastNote : ""));
 });
 $("test").addEventListener("click", async () => {
   if (!(await save())) return;

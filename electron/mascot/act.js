@@ -8,7 +8,7 @@ let actShownAt = 0;
 const actAll = document.getElementById("act-all");
 const actYes = document.getElementById("act-yes");
 const actNo = document.getElementById("act-no");
-const actLabel = actBox.querySelector(".card-label");
+const actLabel = document.getElementById("act-label");
 // the overview card shows the whole plan: Approve all / Step by step / Cancel; a step card: Approve / Deny
 window.companion.onActCard((id, text, opts) => {
   actId = id;
@@ -25,7 +25,11 @@ window.companion.onActCard((id, text, opts) => {
   actText.textContent = text; // textContent: model text is never run as HTML
   actShownAt = Date.now();
   actYes.disabled = actAll.disabled = true; // visibly off for the first 0.6 s, so it is clear why a click does nothing
-  setTimeout(() => (actYes.disabled = actAll.disabled = false), 600);
+  setTimeout(() => {
+    actYes.disabled = actAll.disabled = false;
+    const firstEnabled = actBox.querySelector("button:not(:disabled):not([hidden])");
+    if (firstEnabled && !actBox.hidden) firstEnabled.focus();
+  }, 600);
   Mascot.set(art, "listen");
 });
 
