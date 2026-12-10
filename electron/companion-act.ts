@@ -183,23 +183,28 @@ export function launchApp(id: string): Promise<void> {
 // tests only (scripts/companion-act-smoke.mjs): stand-ins for GNOME's screenshot and remote-control portals
 const FAKE_SCREEN = process.env.COMPANION_FAKE_SCREEN === "1";
 export const fakeSent: object[] = [];
-export const fakeStats = { starts: 0, closes: 0 };
+export const fakeStats = { starts: 0, closes: 0, kills: 0 };
 // test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
 // before each browser effect, so a test can put a Sleep at exactly those moments
 export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown;
-  duringHelper?: (at: string) => void; beforeResume?: () => unknown; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void } = {};
+  duringHelper?: (at: string) => void; beforeResume?: () => unknown; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void; promptMs?: number } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
     fakeStats.starts++;
     fakeHooks.onStart?.();
-    return { ready: new Promise<{ ok?: true; ready?: true; error?: string }>((r) => setTimeout(() => r({ ready: true }), 60)), // like GNOME's dialog: not instant
+    let settle: (v: { error: string }) => void = () => {};
+    const ready = new Promise<{ ok?: true; ready?: true; error?: string }>((r) => { settle = r; setTimeout(() => r({ ready: true }), fakeHooks.promptMs ?? 60); }); // like GNOME's dialog: not instant
+    return { ready,
       send: async (msg: object) => (fakeHooks.onSend?.(msg), fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }),
       cancel: () => {},
+      kill: () => { fakeStats.kills++; settle({ error: "screen control stopped" }); }, // a killed helper ends its prompt
       close: () => { fakeStats.closes++; onExit?.(); } };
   }
   const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
   const handle = { cancel: () => { try { proc.stdin.write('{"cancel": true}\n'); } catch {} } };
+  // the helper reads no commands while GNOME's permission prompt is open: only ending it dismisses the prompt
+  const kill = () => { try { proc.kill(); } catch {} };
   activeRemotes.add(handle);
   proc.on("exit", () => {
     activeRemotes.delete(handle);
@@ -221,6 +226,7 @@ function startRemote(onExit?: () => void) {
       return next();
     },
     cancel: handle.cancel,
+    kill,
     close: () => proc.stdin.end(), // the portal session ends with the process
   };
 }
@@ -255,6 +261,7 @@ let onScreenEnded: (() => void) | null = null;
 // Starting waits for GNOME's dialog, so two quick requests must share one start (never two helpers), and "off"
 // while it is starting closes the helper as soon as it is ready.
 let screenStarting: Promise<{ on: boolean; error?: string }> | null = null;
+let startingHelper: { kill: () => void } | null = null; // the helper whose permission prompt may be open
 let stopAfterStart = false;
 let screenReq = 0; // the newest request wins: a waiting "on" that a later request has overtaken does nothing
 
@@ -263,7 +270,8 @@ export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ 
   if (!on) {
     if (screenStarting) {
       stopAfterStart = true;
-      await screenStarting; // closes the helper itself when it sees the flag
+      startingHelper?.kill(); // GNOME's prompt closes with it: a later "on" starts a fresh helper and a fresh prompt
+      await screenStarting;
     }
     const s = screenSession;
     screenSession = null;
@@ -287,7 +295,9 @@ export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ 
       log("screen-mode", { on: false, reason: "ended" });
       onScreenEnded?.();
     });
+    startingHelper = s;
     const r = await s.ready.catch((e: Error) => ({ error: e.message }));
+    if (startingHelper === s) startingHelper = null;
     if (r.error || stopAfterStart) {
       s.close();
       log("screen-mode", { on: false, error: Boolean(r.error), secs: secs(t) });
@@ -383,7 +393,9 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         if (gone()) break; // Sleep while the page was read: nothing is sent to the brain
         nodeOf = new Map(fields.map((f) => [f.ref, browser.refNode(f.ref)])); // the nodes the plan will be about
         t = Date.now();
-        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: done.map((d) => d.split("\n")[0]!) })) as Plan;
+        // what was done, by label and action only: a filled value never goes back to the model
+        const record = done.map((d) => d.split("\n")[0]!.replace(/^Fill (“.*?”) with “[\s\S]*”$/, "Filled $1"));
+        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: record })) as Plan;
       } else {
         let image: string;
         try {

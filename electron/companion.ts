@@ -39,6 +39,7 @@ let files: { path: string; icon: NativeImage }[] = [];
 let shot: string | null = null; // the screenshot waiting to go with the next question (base64 PNG)
 let lastAnswer = "";
 let chatId: string | null = null; // the conversation the next question continues (brain.py keeps it on disk)
+let resetAfterAnswer = false; // "Delete all chats" came while a question was running
 let chatGen = 0; // bumped whenever the selected chat changes: a slower reply can then never undo a newer choice
 const CHAT_ID = /^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$/;
 function newChat() {
@@ -531,14 +532,16 @@ function cleanModels(raw: unknown): Settings["models"] {
 
 // Chat retention "when Clawd quits or sleeps": the unstarred chats go (done here, not by the brain, which may be
 // stopped before it can)
-function forgetChats() {
+function forgetChats(cutoff = Date.now()) {
   if (settings.chatDays !== -1) return;
   try {
     for (const n of readdirSync(CHATS_DIR)) {
       if (!n.endsWith(".json")) continue;
+      const path = join(CHATS_DIR, n);
+      if (statSync(path).mtimeMs > cutoff) continue; // written after Sleep or Quit: the next session's chat
       let starred = false;
-      try { starred = JSON.parse(readFileSync(join(CHATS_DIR, n), "utf8")).starred === true; } catch {}
-      if (!starred) unlinkSync(join(CHATS_DIR, n));
+      try { starred = JSON.parse(readFileSync(path, "utf8")).starred === true; } catch {}
+      if (!starred) unlinkSync(path);
     }
   } catch {}
 }
@@ -608,8 +611,10 @@ function setOn(next: boolean) {
     void setScreenMode(false);
     win?.destroy();
     if (speaker) speak("");
+    const old = brainProc, cutoff = Date.now();
     stopBrain();
-    forgetChats();
+    if (old && old.exitCode === null) old.once("exit", () => forgetChats(cutoff)); // after it can no longer write
+    else forgetChats(cutoff);
   }
   applySettings(settings); // starts or stops the Claude Code watcher
 }
@@ -652,7 +657,12 @@ function confirmClear(what: "chats" | "cache") {
   if (r !== 1) return false;
   if (!brainProc) startBrain();
   send({ clear: what });
-  if (what === "chats") { chatId = null; win?.webContents.send("new-chat"); }
+  if (what === "chats") {
+    chatGen++; // a reply still on its way can no longer bring the deleted chat back
+    chatId = null;
+    if (busy) resetAfterAnswer = true; // the page cannot take a new chat while it waits: it gets it when the answer is in
+    else win?.webContents.send("new-chat");
+  }
   return true;
 }
 
@@ -770,6 +780,7 @@ function registerIpc() {
     } finally {
       busy = false;
       buildMenu();
+      if (resetAfterAnswer) { resetAfterAnswer = false; win?.webContents.send("new-chat"); }
     }
   });
 
@@ -930,6 +941,7 @@ function registerIpc() {
       }
       default: error = "Unknown request.";
     }
+    if (!error && (op === "add" || op === "update")) send({ config: brainConfig() }); // the running brain uses the new key now
     return error ? { error } : { ok: true, keys: listKeys(), models, order: settings.models };
   });
   ipcMain.handle("setup:browse", async (event) => {

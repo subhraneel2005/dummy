@@ -12,9 +12,7 @@ After a wake the listener pauses itself (the app records the command, then resum
 Usage: listen.py serve --names claude,clawed --libs DIR --model DIR   |   listen.py names --libs DIR --model DIR WORD...
        listen.py selftest
 """
-import json, os, re, subprocess, sys, threading, time
-
-import numpy as np
+import array, json, math, os, random, re, subprocess, sys, threading, time
 
 CHUNK = 3200  # 100 ms of 16 kHz 16-bit mono
 HANGOVER = 5  # chunks still fed to the recogniser after the sound drops (the end of a word)
@@ -22,8 +20,10 @@ COOLDOWN = 3.0
 
 
 def loudness(chunk):
-    a = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
-    return float(np.sqrt(np.mean(a * a))) if a.size else 0.0
+    """RMS of 16-bit samples, from the standard library only (the installer adds nothing but vosk)."""
+    a = array.array("h")
+    a.frombytes(chunk[: len(chunk) // 2 * 2])
+    return math.sqrt(sum(x * x for x in a) / len(a)) if a else 0.0
 
 
 class Listener:
@@ -109,19 +109,21 @@ def serve(names, libs, model_dir):
         except OSError:
             say(error="arecord is missing")
             return 4
-        started = time.monotonic()
+        started, heard = time.monotonic(), None
         try:
             while not state["quit"] and not state["paused"]:
                 chunk = proc.stdout.read(CHUNK)
                 if len(chunk) < CHUNK:
                     break
-                hit = listener.feed(chunk)
-                if hit:
+                heard = listener.feed(chunk)
+                if heard:
                     state["paused"] = True  # let go of the microphone: the app records the command next
-                    say(wake=hit)
+                    break
         finally:
             proc.kill()
             proc.wait()
+        if heard:
+            say(wake=heard)  # only now: the microphone is free for the page's own recording
         if not state["paused"] and not state["quit"]:
             if time.monotonic() - started < 3:
                 say(error="the microphone is not available")
@@ -136,7 +138,8 @@ def selftest():
         def PartialResult(self): return json.dumps({"partial": self.said})
         def Result(self): return json.dumps({"text": ""})
         def Reset(self): self.resets += 1
-    silence, loud = b"\0" * CHUNK, (np.random.RandomState(1).randint(-8000, 8000, CHUNK // 2)).astype(np.int16).tobytes()
+    rnd = random.Random(1)
+    silence, loud = b"\0" * CHUNK, array.array("h", [rnd.randint(-8000, 8000) for _ in range(CHUNK // 2)]).tobytes()
     clock = [0.0]
     rec = FakeRec()
     lis = Listener(["claude", "clawed"], lambda: rec, None, now=lambda: clock[0])
@@ -158,7 +161,7 @@ def selftest():
         lis.feed(silence)
     assert rec.calls == calls  # and silence costs nothing again
     # a constant hum raises the floor instead of being treated as speech for ever
-    hum = (np.random.RandomState(2).randint(-300, 300, CHUNK // 2)).astype(np.int16).tobytes()
+    hum = array.array("h", [rnd.randint(-300, 300) for _ in range(CHUNK // 2)]).tobytes()
     assert loudness(hum) < 250 and loudness(loud) > 250 and loudness(b"") == 0.0
     print("selftest ok")
 

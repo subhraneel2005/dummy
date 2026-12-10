@@ -458,9 +458,10 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     const { setPermission } = await import("../dist/companion-act.js");
     setPermission("auto");
     const w4 = await standIn("false");
-    let looks = 0;
+    let looks = 0, secondDone = null;
     const r = await act(`fill the form at ${url}wiz1 and submit it`, { request: async (msg) => {
       looks++;
+      if (looks === 2) secondDone = msg.done;
       const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
       const acts = looks === 1 ? { more: true, actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Next", "button") }, { do: "fill", ref: ref("Nickname"), value: "{{name.full}}" }] }
         : { more: false, actions: [{ do: "fill", ref: ref("Email"), value: "{{name.full}}" }, { do: "click", ref: ref("Submit", "button") }] };
@@ -468,7 +469,21 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     }, mascot: () => w4 });
     const cards = await cardsOf(w4);
     setPermission("plan");
+    check("what is sent for the second page names the fields done, never the values filled", Array.isArray(secondDone) && secondDone.some((d) => d.startsWith("Filled “Full name")) && !JSON.stringify(secondDone).includes("Test Person"), JSON.stringify(secondDone));
     check("Auto, two-page form: two looks, only the final Submit asked", looks === 2 && cards.length === 1 && cards[0].includes("Submit") && browser.pageInfo().title === "Wizard 2" && r.done.length === 3, JSON.stringify({ looks, cards, title: browser.pageInfo().title, r }));
+  }
+
+  // Control turned off while GNOME's prompt is still open ends that helper (the prompt goes with it) and returns quickly
+  {
+    fakeHooks.promptMs = 5000;
+    const kills0 = fakeStats.kills;
+    const starting = setScreenMode(true);
+    await new Promise((r) => setTimeout(r, 100));
+    const t = Date.now();
+    await setScreenMode(false);
+    await starting;
+    fakeHooks.promptMs = undefined;
+    check("off while the permission prompt is open kills that helper at once", fakeStats.kills === kills0 + 1 && Date.now() - t < 1500 && !screenModeOn(), JSON.stringify([fakeStats, Date.now() - t]));
   }
 
   // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in

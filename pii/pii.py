@@ -66,7 +66,7 @@ def _patterns(key, value):
         return
     if key == "dob" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         y, m, d = value.split("-")
-        yield rf"(?<!\d){d}[-/. ]{m}[-/. ]{y}(?!\d)|{value}"
+        yield rf"(?<!\d)(?:{d}[-/. ]{m}|{m}[-/. ]{d})[-/. ]{y}(?!\d)|{value}"  # day-first and month-first (the formatter can write both)
         return
     words = value.split()
     if words:
@@ -76,7 +76,14 @@ def _patterns(key, value):
 CARD = r"(?<![\d])\d(?:[ -]?\d){12,}(?![\d])"  # the whole run: a card is never split across matches
 
 
+EMAIL = r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+
+
 def redact(text, store):
+    # a whole address is decided first, in the original text: a stored name inside it ("alice@Example.test") must not
+    # split it. An exact stored email stays for the placeholder below, so it can still be filled in locally.
+    mine = {v.strip().lower() for k, v in store.items() if k.startswith("email") and isinstance(v, str)}
+    text = re.sub(EMAIL, lambda m: m[0] if m[0].lower() in mine else "[removed]", text)
     found = []
     for key, value in store.items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -88,7 +95,7 @@ def redact(text, store):
     # backstop for details that are not in the store
     # whole identifiers first (an address or IBAN with digits inside is removed complete), then cards, then the shorter
     # number patterns (else a spaced card is cut and its last digits stay)
-    for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b", CARD):
+    for pattern in (EMAIL, r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b", CARD):
         text = re.sub(pattern, "[removed]" if pattern != CARD else _card_sub, text)
     for pattern in (r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
                     r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+", r"\b\d{3}-\d{2}-\d{4}\b"):  # phone, Aadhaar-like, LinkedIn, SSN
@@ -135,6 +142,9 @@ def _luhn(digits):
 
 
 def selftest_extra():
+    s0 = {"name.first": "Example", "email.primary": "me@x.com", "dob": "2001-02-13"}
+    assert redact("alice@Example.test and me@x.com", s0) == "[removed] and {{email.primary}}", redact("alice@Example.test and me@x.com", s0)
+    assert redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0) == "born {{dob}} or {{dob}} or {{dob}}", redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0)
     s = {"name.full": "Test Person", "dob": "03-02-2001", "phone.x": "N/A", "zip": 411001, "bad": None, "blank": "  "}
     assert redact("call N/A about 411001", s) == "call N/A about {{zip}}"  # no crash, no empty match
     assert redact("card 4111111111111111 and 4111 1111 1111 1111", {}).count("[removed]") == 2

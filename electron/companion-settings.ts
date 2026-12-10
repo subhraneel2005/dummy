@@ -1,7 +1,7 @@
 // Companion settings (plain JSON) and secrets (encrypted with the OS keyring via safeStorage).
 // A secret goes in from the setup page and out only to brain.py's stdin; it is never sent back to a page.
 import { app, safeStorage } from "electron";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -60,6 +60,13 @@ export function saveSettings(s: Settings) {
   writeFileSync(settingsFile(), JSON.stringify(s, null, 2), { mode: 0o600 });
 }
 
+// written beside the file and renamed over it: a crash mid-write can never leave the credentials half-written or empty
+function writeSecrets(all: object) {
+  const tmp = `${secretsFile()}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 });
+  renameSync(tmp, secretsFile());
+}
+
 function loadSecrets(): Record<string, string> {
   try {
     return JSON.parse(readFileSync(secretsFile(), "utf8"));
@@ -76,7 +83,7 @@ export function saveSecret(backend: Backend, value: string): string | null {
   if (backend === "gemini-api") { const r = addKey("Default", value); return "error" in r ? r.error : null; } // kept for older callers
   const all = loadSecrets();
   all[backend] = safeStorage.encryptString(value.trim()).toString("base64");
-  writeFileSync(secretsFile(), JSON.stringify(all), { mode: 0o600 });
+  writeSecrets(all);
   return null;
 }
 
@@ -93,7 +100,7 @@ function loadKeys(): StoredKey[] {
     keys.unshift({ id: "k" + Date.now().toString(36), name: "Default", enc: all["gemini-api"] as string });
     delete all["gemini-api"];
     all.keys = keys;
-    writeFileSync(secretsFile(), JSON.stringify(all), { mode: 0o600 });
+    writeSecrets(all);
   }
   return keys;
 }
@@ -101,7 +108,7 @@ function loadKeys(): StoredKey[] {
 function storeKeys(keys: StoredKey[]) {
   const all = loadSecrets() as Record<string, unknown>;
   all.keys = keys;
-  writeFileSync(secretsFile(), JSON.stringify(all), { mode: 0o600 });
+  writeSecrets(all);
 }
 
 const keyringOk = () => safeStorage.isEncryptionAvailable() && safeStorage.getSelectedStorageBackend?.() !== "basic_text";
