@@ -98,6 +98,7 @@ function createWindow() {
   win.on("hide", updatePolling);
   win.on("closed", () => {
     win = null;
+    shot = null; // the new page starts without the attachment chip: a pending screenshot must not travel unseen
     stopWalk();
     stopDrag(); // the page can be gone mid-drag (Sleep, a crash): the next drag must start clean
     updatePolling();
@@ -372,10 +373,13 @@ function stopBrain(now = false) {
 
 // The brain answers one request at a time, so requests wait in line here: two at once (the chat list and a
 // question, say) can never share the one `pending` slot and swap answers.
+let lifeGen = 0; // bumped by Sleep: a request queued before it must not start the brain afterwards
 const REQUEST_TIMEOUT = 240_000; // above the brain's worst case: a 60 s turn, one retry, a follow-up and a note rebuild
 let queue: Promise<unknown> = Promise.resolve();
 function request(msg: object): Promise<unknown> {
+  const life = lifeGen; // fixed when the request is made
   const run = () => new Promise<unknown>((resolve) => {
+    if (life !== lifeGen) return resolve({ error: "Companion turned off." }); // Sleep came first: nothing is sent
     if (!brainProc) startBrain();
     // a wedged brain (a hung mount, a stalled model) must not leave the panel on its dots for ever
     const timer = setTimeout(() => {
@@ -490,6 +494,7 @@ function setOn(next: boolean) {
   } else {
     // Sleep: only the tray stays. The mascot page is destroyed (frees its renderer process),
     // and the brain, model and keyring proxy end. A running plan stops, and control mode ends with it.
+    lifeGen++; // queued mascot requests are dropped, not run on a restarted brain
     abortAct();
     void setScreenMode(false);
     win?.destroy();
@@ -585,9 +590,10 @@ function vaultChoice(raw: unknown): string {
   const v = typeof raw === "string" ? raw.trim() : "";
   if (!v) return settings.vault;
   try {
-    if (!isAbsolute(v) || !statSync(v).isDirectory() || v.split(sep).some((part) => part.toLowerCase() === "confidential")) {
-      return settings.vault;
-    }
+    // resolved first: a link that points into Confidential has no such part in its own path
+    const real = realpathSync(v);
+    const inConfidential = (p: string) => p.split(sep).some((part) => part.toLowerCase() === "confidential");
+    if (!isAbsolute(v) || !statSync(real).isDirectory() || inConfidential(v) || inConfidential(real)) return settings.vault;
   } catch {
     return settings.vault;
   }

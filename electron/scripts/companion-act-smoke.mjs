@@ -36,7 +36,15 @@ const DYNAMIC_FORM = `<!doctype html><title>Dynamic form</title>
   <label>Full name <input id="name" oninput="document.getElementById('go').type = 'submit'"></label>
   <button id="go" type="button">Proceed</button>
 </form>`; // typing in the field turns the harmless button into a submit button
-const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03" }; // fake
+const SWAP_FORM = `<!doctype html><title>Swap form</title>
+<button id="swap" onclick="document.getElementById('f').outerHTML = '<form id=f><label>Full name <input id=name2></label></form>'">Next</button>
+<form id="f"><label>Full name <input id="name"></label></form>`; // clicking Next replaces the form with another that looks the same
+const POINTER_FORM = `<!doctype html><title>Pointer form</title>
+<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
+  <label>Full name <input id="name"></label>
+  <button id="go" type="button" onmousedown="this.type = 'submit'">Proceed</button>
+</form>`; // a pointer handler turns the button into a submit control AFTER any check
+const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03", bio: "b".repeat(2500) }; // fake
 
 const failures = [];
 const check = (label, ok, detail = "") => {
@@ -45,7 +53,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -110,11 +118,11 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     return JSON.parse(execFileSync("python3", ["-I", "-c", py], { input: JSON.stringify({ raw, store: STORE, page: page ?? null }) }));
   };
   // a stand-in mascot page: the overview card is answered "all"; other cards by `rule` (a JS expression using `text`)
-  const standIn = async (rule) => {
+  const standIn = async (rule, delay = 20) => {
     const w = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
-    await w.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = [];
-      window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), setTimeout(() =>
-        window.companion.actDecide(id, opts.overview ? "all" : (${rule})), 20)));
+    await w.loadURL("data:text/html," + encodeURIComponent(`<script>window.cards = []; window.cardAt = [];
+      window.companion.onActCard((id, text, opts) => id && (window.cards.push(text), window.cardAt.push(Date.now()), setTimeout(() =>
+        window.companion.actDecide(id, opts.overview ? "all" : (${rule})), ${delay})));
     </script>`));
     registerAct(() => w);
     return w;
@@ -214,11 +222,10 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("...and denying it did not submit", browser.pageInfo().title === "Dynamic form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([browser.pageInfo().title, r]));
   }
 
-  // Sleep during the browser helpers' own waits (scrolling, focusing): the typing or the click is never dispatched
-  for (const [n, what] of [[1, "typing"], [2, "the click"]]) {
+  // Sleep during the browser helpers' own waits: the typing, the scroll or the click is never dispatched
+  for (const [at, what] of [["type-start", "typing"], ["scroll", "the scroll"], ["click-move", "the mouse press"]]) {
     const w = await standIn("true");
-    let calls = 0;
-    fakeHooks.duringHelper = () => { if (++calls === n) abortAct(); }; // runs right after a helper's waits, before its effect
+    fakeHooks.duringHelper = (where) => where === at && abortAct(); // right after the helper's own wait, before its effect
     const r = await act(`fill my name at ${url}continue`, { request: async (msg) => {
       const ref = (nm, role) => msg.page.fields.find((f) => f.name.includes(nm) && (!role || f.role === role))?.ref;
       return planVia(JSON.stringify({ say: "x", actions: [{ do: "fill", ref: ref("Full name"), value: "{{name.full}}" }, { do: "click", ref: ref("Proceed", "button") }] }), msg.page);
@@ -226,8 +233,71 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     fakeHooks.duringHelper = undefined;
     const snap = await browser.snapshotPage({ includeOffscreen: true });
     const name = await browser.callRef(snap.nodes.find((x) => x.name.includes("Full name")).ref, "function () { return this.value }");
-    const ok = n === 1 ? name === "" : name === "Test Person";
+    const ok = at === "type-start" ? name === "" : name === "Test Person";
     check(`sleep during the helper wait stops ${what}`, ok && browser.pageInfo().title === "Continue form" && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify([name, browser.pageInfo().title, r]));
+  }
+
+  // a button that becomes a submit control WHILE it is scrolled into view (the last moment before the press)
+  {
+    const w = await standIn('!text.includes("\\u26a0")');
+    fakeHooks.afterScroll = async (run) => { await run("function () { this.type = 'submit' }"); }; // during the scroll
+    let flipRef = 0;
+    const r = await act(`click it at ${url}dynamic`, { request: async (msg) => {
+      flipRef = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref: flipRef }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.afterScroll = undefined;
+    const c = await cardsOf(w);
+    check("a button that becomes a submit while scrolling asks before the press", c.length === 2 && !c[0].includes("\u26a0") && c[1].includes("\u26a0") && browser.pageInfo().title === "Dynamic form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([c, browser.pageInfo().title, r]));
+  }
+
+  // a page script turns the button into a submit control from a POINTER handler, after every check: the submission is
+  // blocked during the click and the click is put to the user instead
+  {
+    const w = await standIn('!text.includes("\\u26a0")');
+    const r = await act(`click it at ${url}pointer`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    const c = await cardsOf(w);
+    check("a button flipped by a pointer handler cannot submit unapproved", c.length === 2 && c[1].includes("\u26a0") && browser.pageInfo().title === "Pointer form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([c, browser.pageInfo().title, r]));
+  }
+
+  // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in
+  for (const [abortAtChunk, want] of [[true, 2000], [false, 2500]]) {
+    const w = await standIn("true");
+    fakeHooks.duringHelper = (where) => abortAtChunk && where === "type-chunk" && abortAct();
+    const r = await act(`fill my bio at ${url}`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Full name"))?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "fill", ref, value: "{{bio}}" }] }), msg.page);
+    }, mascot: () => w });
+    fakeHooks.duringHelper = undefined;
+    const snap = await browser.snapshotPage({ includeOffscreen: true });
+    const len = String(await browser.callRef(snap.nodes.find((x) => x.name.includes("Full name")).ref, "function () { return this.value }")).length;
+    check(abortAtChunk ? "sleep between text chunks stops the rest" : "an uninterrupted long fill sends every chunk", len === want, JSON.stringify([len, r]));
+  }
+
+  // Sleep during the page open: nothing is read from the page or sent to the brain
+  {
+    const w = await standIn("true");
+    fakeHooks.afterOpen = () => abortAct();
+    let asked = 0;
+    const r = await act(`fill my name at ${url}`, { request: async () => { asked++; return { actions: [] }; }, mascot: () => w });
+    fakeHooks.afterOpen = undefined;
+    check("sleep during the page open stops the action", asked === 0 && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify([asked, r]));
+  }
+
+  // a click that swaps the form for another with the same labels: the approved refs now point at other fields
+  {
+    const w = await standIn("true");
+    const r = await act(`fill my name at ${url}swap`, { request: async (msg) => {
+      const ref = (nm, role) => msg.page.fields.find((f) => f.name.includes(nm) && (!role || f.role === role))?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref: ref("Next", "button") }, { do: "fill", ref: ref("Full name"), value: "{{name.full}}" }] }), msg.page);
+    }, mascot: () => w });
+    const snap = await browser.snapshotPage({ includeOffscreen: true });
+    const name = await browser.callRef(snap.nodes.find((x) => x.name.includes("Full name")).ref, "function () { return this.value }");
+    check("a swapped form is not filled with the old plan", name === "" && r.skipped.some((x) => x.includes("page changed")), JSON.stringify([name, r]));
+    check("...and the click that did happen is recorded", r.done.length === 1 && r.done[0].includes("Next"), JSON.stringify(r));
   }
 
   await closePageWindow(); // the scenarios below act on the screen, not on a page
@@ -269,6 +339,51 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     const snap = await browser.snapshotPage({ includeOffscreen: true });
     const val = (name) => browser.callRef(snap.nodes.find((x) => x.name.includes(name)).ref, "function () { return this.value }");
     check("sleep during a browser fill stops the later fields", (await val("Full name")) === "Test Person" && (await val("Country")) === "" && (await val("Date of birth")) === "" && r.skipped.some((x) => x.includes("went to sleep")), JSON.stringify(r));
+  }
+
+  await closePageWindow(); // the scenarios below act on the screen, not on a page
+
+  // Sleep during the screenshot capture: the image is never handed to the brain
+  {
+    const w = await standIn("true");
+    fakeHooks.onScreenshot = () => abortAct();
+    let asked = 0;
+    await act("fill the form", { request: async () => { asked++; return { actions: [] }; }, mascot: () => w });
+    fakeHooks.onScreenshot = undefined;
+    check("sleep during capture sends nothing to the brain", asked === 0, String(asked));
+  }
+
+  // Return and typed newlines wait for their own card: not sent before it is answered
+  {
+    fakeSent.length = 0;
+    const sentAt = [];
+    fakeHooks.onSend = (m) => sentAt.push([Date.now(), m]);
+    const w = await standIn("true", 150); // every step card is answered 150 ms after it appears
+    const raw = JSON.stringify({ say: "x", actions: [{ do: "click", x: 400, y: 300, what: "Message" }, { do: "type", text: "hello" },
+      { do: "key", name: "Return" }, { do: "click", x: 400, y: 500, what: "Notes" }, { do: "type", text: "a\nb" }] });
+    await act("write", { request: async () => planVia(raw), mascot: () => w });
+    fakeHooks.onSend = undefined;
+    const at = await w.webContents.executeJavaScript("window.cardAt"); // overview, Return card, newline card
+    const when = (pred) => sentAt.find(([, m]) => pred(m))?.[0];
+    check("Return is sent only after its card was answered", when((m) => m.key === "Return") >= at[1] + 140, JSON.stringify({ at, sent: sentAt.map(([t]) => t) }));
+    check("typed newline is sent only after its card was answered", when((m) => m.type === "a\nb") >= at[2] + 140, JSON.stringify({ at, sent: sentAt.map(([t]) => t) }));
+  }
+
+  // a Control request made after Sleep cancelled a start waits for it and begins afresh
+  {
+    fakeStats.starts = fakeStats.closes = 0;
+    const first = setScreenMode(true); // GNOME's dialog is still open
+    const sleep = setScreenMode(false); // Sleep cancels that start
+    const again = setScreenMode(true); // Wake, and Control again, before the first start has settled
+    await Promise.all([first, sleep]);
+    const r = await again;
+    check("Control after Sleep is not swallowed by the cancelled start", r.on && screenModeOn() && fakeStats.starts === 2 && fakeStats.closes === 1, JSON.stringify([r, fakeStats]));
+    await setScreenMode(false);
+    // on, off, on, off before the first start settles: the last request (off) wins and nothing is left running
+    fakeStats.starts = fakeStats.closes = 0;
+    const calls = [setScreenMode(true), setScreenMode(false), setScreenMode(true), setScreenMode(false)];
+    await Promise.all(calls);
+    check("on/off/on/off leaves Control off", !screenModeOn() && fakeStats.starts === fakeStats.closes, JSON.stringify(fakeStats));
   }
 
   // Control mode: two quick "on" requests share one start; "off" while starting closes the helper

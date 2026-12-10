@@ -478,13 +478,46 @@ export function takeScreenshot(): Promise<Buffer> {
 }
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
-export function clickRef(ref: number, abort?: () => boolean): Promise<PageInfo> {
+const SUBMIT_GUARD_ON = `(() => {
+  const g = { blocked: false, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; } };
+  window.__clawdSubmitGuard = g;
+  document.addEventListener("submit", g.fn, true);
+  return true;
+})()`
+const SUBMIT_GUARD_OFF = `(() => {
+  const g = window.__clawdSubmitGuard;
+  if (!g) return false;
+  document.removeEventListener("submit", g.fn, true);
+  delete window.__clawdSubmitGuard;
+  return g.blocked;
+})()`
+
+export function clickRef(
+  ref: number,
+  abort?: (at: string) => boolean,
+  // runs after the scroll, inside this call's lock, so it gets `run` (a function evaluated on the target node) rather
+  // than calling callRef, which would wait for the same lock
+  verify?: (run: <T>(functionDeclaration: string) => Promise<T>) => Promise<boolean>,
+): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
+    let blocked = false
     const box = await session.scrollIntoView(refs.resolve(ref))
-    if (abort?.()) throw new Error("aborted") // cancelled while scrolling: nothing is clicked
-    await session.clickAt(box)
+    if (abort?.("scroll")) throw new Error("aborted") // cancelled while scrolling: nothing is clicked
+    // the page may have changed while scrolling (a button that becomes a submit control): the caller checks again
+    // and the click is not made if it says no
+    if (verify && !(await verify(<T>(fn: string) => session.callOn<T>(refs.resolve(ref), fn)))) throw new Error("needs-approval")
+    // A page script can still turn the button into a submit control from a pointer handler (mousemove, mousedown,
+    // mouseup) after the check. While a verified click runs, form submission is blocked, and if one was attempted the
+    // click is reported as needing approval, so the form is not submitted without it.
+    if (verify) await session.evaluate(SUBMIT_GUARD_ON).catch(() => undefined)
+    try {
+      await session.clickAt(box, abort)
+    } finally {
+      blocked = verify ? Boolean(await session.evaluate<boolean>(SUBMIT_GUARD_OFF).catch(() => false)) : false
+    }
+    if (blocked) throw new Error("needs-approval") // a submission was attempted and stopped: ask before doing it
     // A click often navigates, but usually does not. Wait only if it does.
     await settleAfterAction(session, before)
     return requirePage()
@@ -492,7 +525,7 @@ export function clickRef(ref: number, abort?: () => boolean): Promise<PageInfo> 
 }
 
 /** Focuses a snapshot ref and types into it, optionally submitting with Enter. */
-export function typeRef(ref: number, text: string, submit = false, abort?: () => boolean): Promise<PageInfo> {
+export function typeRef(ref: number, text: string, submit = false, abort?: (at: string) => boolean): Promise<PageInfo> {
   return mutex.run(async () => {
     const session = await activeSession()
     const before = (await session.pageInfo()).url
@@ -504,11 +537,17 @@ export function typeRef(ref: number, text: string, submit = false, abort?: () =>
 }
 
 /** Runs a function on a snapshot ref's node (`this` = the element) and returns its JSON result. */
-export function callRef<T>(ref: number, functionDeclaration: string, args: unknown[] = []): Promise<T> {
+export function callRef<T>(ref: number, functionDeclaration: string, args: unknown[] = [], abort?: (at: string) => boolean): Promise<T> {
   return mutex.run(async () => {
     const session = await activeSession()
-    return session.callOn<T>(refs.resolve(ref), functionDeclaration, args)
+    return session.callOn<T>(refs.resolve(ref), functionDeclaration, args, abort)
   })
+}
+
+/** The DOM node a snapshot ref points at (stable while the node exists), or undefined. Lets a caller notice that a
+ *  later snapshot gave the same ref number to a different element. */
+export function refNode(ref: number): number | undefined {
+  return refs.map.get(ref)
 }
 
 export function go(direction: "back" | "forward" | "reload"): Promise<PageInfo> {

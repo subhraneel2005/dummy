@@ -9,14 +9,17 @@ only after the user approved that exact action:
   {"click": [x, y]}   x, y from 0 to 1000 across the whole monitor (left/top = 0)
   {"type": "text"}    typed into whatever has focus
   {"key": "Tab"}      one key from KEYS
+  {"cancel": true}    stop the command in progress before its next key or wheel step, and refuse later ones
   {"scroll": [x, y, n]}  n wheel steps down (negative: up) with the pointer at x, y (0-1000)
 Replies one JSON line each: first {"ready": true, "size": [w, h]} or {"error": ...}, then {"ok": true} or {"error": ...}.
 
 remote.py selftest   checks the pure parts (no portal)
 """
 import json
+import queue
 import secrets
 import sys
+import threading
 import time
 
 KEYS = {"Tab": 0xFF09, "Return": 0xFF0D, "Enter": 0xFF0D, "Escape": 0xFF1B, "BackSpace": 0xFF08, "Delete": 0xFFFF,
@@ -42,7 +45,33 @@ def scale(n, size):
     return max(0.0, min(size - 1.0, float(n) * size / 1000.0))
 
 
+def type_text(text, press, cancelled=lambda: False, pause=0.01):
+    """Types one character at a time. Once cancelled it starts no further key (a key already down is released, and
+    Shift is never left held). Returns how many characters were typed."""
+    typed = 0
+    for ch in text:
+        if cancelled():
+            break
+        shift = ch in SHIFTED
+        if shift:
+            press(SHIFT, True)
+        press(keysym(ch), True)
+        press(keysym(ch), False)
+        if shift:
+            press(SHIFT, False)
+        typed += 1
+        time.sleep(pause)
+    return typed
+
+
 def selftest():
+    # typing stops between keys once cancelled, never with a key or Shift left down
+    events = []
+    def press(sym, down): events.append((sym, down))
+    n = type_text("aBcDeF", press, lambda: sum(1 for e in events if e[1]) >= 3 + 1, pause=0)  # cancelled after 3 chars
+    downs = [e for e in events if e[1]]
+    assert n == 3 and len(downs) == 4 and sum(1 for e in events if e[1]) == sum(1 for e in events if not e[1]), (n, events)
+    assert type_text("xyz", lambda *_: None, lambda: True, pause=0) == 0
     assert keysym("a") == 0x61 and keysym("@") == 0x40 and keysym("\n") == 0xFF0D and keysym("é") == 0x10000E9
     assert scale(500, 1920) == 960 and scale(1000, 1080) == 1079 and scale(-5, 100) == 0
     assert "@" in SHIFTED and "a" not in SHIFTED
@@ -107,30 +136,51 @@ def main():
         return reply({"error": f"Screen control not started: {e}"})
     reply({"ready": True, "size": [width, height]})
 
-    for line in sys.stdin:  # EOF: the companion closed us; the session ends with this connection
+    # Commands are read by a thread, so a {"cancel": true} (or the companion closing stdin) reaches a command that is
+    # still running, not only the next one. After a cancel every later command is refused.
+    cancelled, lines = threading.Event(), queue.Queue()
+
+    def reader():
+        for line in sys.stdin:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = None
+            if isinstance(msg, dict) and msg.get("cancel"):
+                cancelled.set()
+                continue
+            lines.put(line)
+        cancelled.set()  # EOF: the companion closed us; the session ends with this connection
+        lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
+    while True:
+        line = lines.get()
+        if line is None:
+            break
         try:
+            if cancelled.is_set():
+                raise RuntimeError("cancelled")
             msg = json.loads(line)
             if "click" in msg:
                 x, y = msg["click"]
                 notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", node, scale(x, width), scale(y, height))
                 time.sleep(0.05)
+                if cancelled.is_set():  # after the move, before the press
+                    raise RuntimeError("cancelled")
                 notify("NotifyPointerButton", "(oa{sv}iu)", BTN_LEFT, 1)
                 notify("NotifyPointerButton", "(oa{sv}iu)", BTN_LEFT, 0)
             elif "type" in msg:
-                for ch in str(msg["type"]):
-                    shift = ch in SHIFTED
-                    if shift:
-                        press(SHIFT, True)
-                    press(keysym(ch), True)
-                    press(keysym(ch), False)
-                    if shift:
-                        press(SHIFT, False)
-                    time.sleep(0.01)
+                text = str(msg["type"])
+                if type_text(text, press, cancelled.is_set) < len(text):
+                    raise RuntimeError("cancelled")
             elif "scroll" in msg:
                 x, y, n = msg["scroll"]
                 notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", node, scale(x, width), scale(y, height))
                 time.sleep(0.05)
                 for _ in range(min(15, abs(int(n)))):  # one detent at a time: pages scroll smoothly and reliably
+                    if cancelled.is_set():
+                        raise RuntimeError("cancelled")
                     notify("NotifyPointerAxisDiscrete", "(oa{sv}ui)", 0, 1 if n > 0 else -1)
                     time.sleep(0.03)
             elif "key" in msg:

@@ -119,7 +119,9 @@ own (separate logins, no file or camera access) where fields are filled directly
   the screen this is checked on the label of the field Clawd clicks ("Password", "One-time code", "OTP", "Card
   expiry"…): after such a click nothing is typed until a click on another field, even a literal like 123456 that
   carries no placeholder name.
-- **Sleep** (or Quit) stops a running plan at once, even after Approve all, and ends control mode.
+- **Sleep** (or Quit) stops a running plan at once, even after Approve all, and ends control mode. It also stops a
+  text that is being typed (the helper checks between keys), drops requests still waiting for the brain, and forgets a
+  pending screenshot.
 - Typing on the screen only goes into a field Clawd itself just clicked, and Clawd hides while it acts so the keys
   reach the app underneath. It assumes one monitor.
 - How the screen is controlled: the xdg RemoteDesktop portal (`electron/scripts/remote.py`), which GNOME provides on
@@ -210,7 +212,7 @@ Measured idle on one laptop:
   a placeholder is shown as plain text (one click could otherwise carry the real value out).
 - A malformed entry in the details file (a date not written YYYY-MM-DD, a phone number with no digits) is skipped
   instead of breaking every question. The notes folder must be an absolute folder that is not inside a
-  `Confidential` folder; otherwise the folder in use is kept.
+  `Confidential` folder, and a link into one is refused as well (the path is resolved first); otherwise the folder in use is kept.
 - Redaction only catches what is in your details file, plus patterns for email, phone, Aadhaar, PAN, SSN, IBAN and
   card numbers (Luhn-checked).
 - Note picking is word matching, not meaning: a question worded differently from the note can miss it.

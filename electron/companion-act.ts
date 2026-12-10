@@ -76,9 +76,12 @@ export function cancelAct() {
 // Sleep or Quit: the running plan must not do anything more, even after "Approve all" (no card is waiting then).
 // Every effect checks the generation it started under.
 let actGen = 0;
+// screen helpers currently running: an abort also cancels a command already in flight (a long text being typed)
+const activeRemotes = new Set<{ cancel: () => void }>();
 export function abortAct() {
   actGen++;
   waiting?.finish("no");
+  for (const r of activeRemotes) r.cancel();
 }
 
 // ---------- Clawd's browser: dummy's embedded browser, hosted in a window of its own ----------
@@ -166,7 +169,7 @@ export const fakeStats = { starts: 0, closes: 0 };
 // test-only hooks: onStart runs when a screen helper is created, onSend before each effect, beforePageEffect (awaited)
 // before each browser effect, so a test can put a Sleep at exactly those moments
 export const fakeHooks: { onStart?: () => void; onSend?: (msg: object) => void; beforePageEffect?: (step: object) => unknown;
-  duringHelper?: () => void } = {};
+  duringHelper?: (at: string) => void; afterOpen?: () => void; afterScroll?: (run: <T>(fn: string) => Promise<T>) => unknown; onScreenshot?: () => void } = {};
 
 function startRemote(onExit?: () => void) {
   if (FAKE_SCREEN) {
@@ -174,10 +177,16 @@ function startRemote(onExit?: () => void) {
     fakeHooks.onStart?.();
     return { ready: new Promise<{ ok?: true; ready?: true; error?: string }>((r) => setTimeout(() => r({ ready: true }), 60)), // like GNOME's dialog: not instant
       send: async (msg: object) => (fakeHooks.onSend?.(msg), fakeSent.push(msg), { ok: true } as { ok?: true; error?: string }),
+      cancel: () => {},
       close: () => { fakeStats.closes++; onExit?.(); } };
   }
   const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
-  proc.on("exit", () => onExit?.());
+  const handle = { cancel: () => { try { proc.stdin.write('{"cancel": true}\n'); } catch {} } };
+  activeRemotes.add(handle);
+  proc.on("exit", () => {
+    activeRemotes.delete(handle);
+    onExit?.();
+  });
   proc.on("error", () => {}); // python3 missing: the lines below end and next() reports "screen control stopped"
   proc.stdin.on("error", () => {}); // a helper that already exited: no uncaught EPIPE
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
@@ -192,12 +201,16 @@ function startRemote(onExit?: () => void) {
       proc.stdin.write(JSON.stringify(msg) + "\n");
       return next();
     },
+    cancel: handle.cancel,
     close: () => proc.stdin.end(), // the portal session ends with the process
   };
 }
 
 function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
-  if (FAKE_SCREEN) return Promise.resolve("iVBORw0KGgo=");
+  if (FAKE_SCREEN) {
+    fakeHooks.onScreenshot?.();
+    return Promise.resolve("iVBORw0KGgo=");
+  }
   mascot?.hide(); // not in the picture
   return new Promise((resolve, reject) =>
     execFile("python3", ["-I", join(scripts, "screenshot.py"), "--full"], { timeout: 60_000 }, (err, out) => {
@@ -224,8 +237,10 @@ let onScreenEnded: (() => void) | null = null;
 // while it is starting closes the helper as soon as it is ready.
 let screenStarting: Promise<{ on: boolean; error?: string }> | null = null;
 let stopAfterStart = false;
+let screenReq = 0; // the newest request wins: a waiting "on" that a later request has overtaken does nothing
 
 export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ on: boolean; error?: string }> {
+  const mine = ++screenReq;
   if (!on) {
     if (screenStarting) {
       stopAfterStart = true;
@@ -238,7 +253,12 @@ export async function setScreenMode(on: boolean, ended?: () => void): Promise<{ 
     return { on: false };
   }
   if (screenSession) return { on: true };
-  if (screenStarting) return screenStarting;
+  if (screenStarting) {
+    if (!stopAfterStart) return screenStarting;
+    await screenStarting; // a start that Sleep already cancelled must not answer a newer request: wait, then begin afresh
+    if (mine !== screenReq) return { on: screenModeOn() }; // a newer request (an "off", say) came meanwhile: it decides
+    return setScreenMode(true, ended);
+  }
   stopAfterStart = false;
   const t = Date.now();
   const start = (async (): Promise<{ on: boolean; error?: string }> => {
@@ -270,11 +290,15 @@ export const screenModeOn = () => Boolean(screenSession);
 
 export async function act(text: string, ctx: ActContext): Promise<{ say: string; done: string[]; skipped: string[] } | { error: string }> {
   const t0 = Date.now();
+  const gen = actGen; // taken before anything is awaited: a Sleep during the page open must stop the action too
+  const gone = () => gen !== actGen;
   const url = text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
   if (url) {
     browserWindow().show();
     await browser.open(url); // opening a page writes nothing: no card (as in dummy)
     log("page-open", { secs: secs(t0) });
+    fakeHooks.afterOpen?.();
+    if (gone()) return { say: "", done: [], skipped: ["Stopped: Clawd went to sleep."] };
   }
   // control-screen mode acts on the screen unless the request names a web address
   const onPage = !(screenSession && !url) &&
@@ -285,6 +309,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     return { error: "Control screen works with one monitor for now: disconnect or mirror the others, then try again." };
   }
   let fields: { ref: number; role: string; name: string }[] = [];
+  let nodeOf = new Map<number, number | undefined>(); // page: which DOM node each planned ref pointed at
   const done: string[] = [];
   const skipped: string[] = [];
   const filled: string[] = []; // screen: field labels already filled, so later passes do not repeat them
@@ -298,11 +323,9 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
     (step.do === "click" && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
     (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "")) ||
     (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
-  const gen = actGen; // an abort (Sleep, Quit) changes it: nothing more is done after that
-  const gone = () => gen !== actGen;
   // handed to the browser helpers, which call it right after their own waits (scrolling, focusing), before any effect
-  const abortCheck = () => {
-    fakeHooks.duringHelper?.();
+  const abortCheck = (at: string) => {
+    fakeHooks.duringHelper?.(at);
     return gone();
   };
   let hidden = false; // the mascot is hidden while it acts on the screen; always shown again at the end
@@ -329,6 +352,8 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         const snap = await browser.snapshotPage({ includeOffscreen: true }); // the whole page: one pass is enough
         fields = snap.nodes.slice(0, 200).map((n) => ({ ref: n.ref, role: n.role, name: n.name.slice(0, 120) }));
         log("snapshot", { secs: secs(t), nodes: snap.nodes.length, sent: fields.length });
+        if (gone()) break; // Sleep while the page was read: nothing is sent to the brain
+        nodeOf = new Map(fields.map((f) => [f.ref, browser.refNode(f.ref)])); // the nodes the plan will be about
         t = Date.now();
         plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields } })) as Plan;
       } else {
@@ -341,6 +366,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           return { error: (e as Error).message };
         }
         log("screenshot", { pass, secs: secs(t), kb: Math.round(image.length * 0.75 / 1024) });
+        if (gone()) break; // Sleep during the capture: the image is never handed to the brain
         t = Date.now();
         plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image }, done: [...filled] })) as Plan;
       }
@@ -437,6 +463,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           break;
         }
         const tStep = Date.now();
+        let counted = false; // a page click is recorded as soon as it happened
         if (onPage) {
           try {
             if (step.do === "fill") { // the field may have changed while the card waited: check again, right before typing
@@ -452,33 +479,49 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               stop = true;
               break;
             }
-            if (step.do === "click" && !askedAsRisky && (await submitNow())) {
-              // it became a submit control after the card (or while an earlier fill ran): confirm it as one
-              submitRefs.add(step.ref!);
-              const t = Date.now();
-              const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
-              waited += Date.now() - t;
-              if (d === "no" || gone()) {
-                skipped.push(`${describe(step)} (not approved; stopped here)`);
-                stop = true;
-                break;
-              }
-            }
             if (step.do === "click") {
-              await browser.clickRef(step.ref!, abortCheck);
-              // a click can change the page (Next, a menu): the later refs must still be the fields the plan meant
+              // the check runs after the element is scrolled into view, the last moment before the press: a button
+              // that has become a submit control then gets its own card, even after "Approve all"
+              // a click already approved as a submit has no check; a plain click is checked after the scroll and guarded
+              // against submitting during the click itself (see clickRef)
+              const verify = askedAsRisky ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
+                await fakeHooks.afterScroll?.(run); // test-only: the page changes while the element is scrolled into view
+                try {
+                  return !(await run<boolean>(SUBMIT_CHECK));
+                } catch {
+                  return false; // cannot tell: treat it as a submit
+                }
+              };
+              try {
+                await browser.clickRef(step.ref!, abortCheck, verify);
+              } catch (e) {
+                if ((e as Error).message !== "needs-approval") throw e;
+                submitRefs.add(step.ref!);
+                const t = Date.now();
+                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
+                waited += Date.now() - t;
+                if (d === "no" || gone()) {
+                  skipped.push(`${describe(step)} (not approved; stopped here)`);
+                  stop = true;
+                  break;
+                }
+                await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
+              }
+              done.push(card); // the click happened: it is recorded even if the page then changed under later steps
+              counted = true;
+              // a click can change the page (Next, a menu): later refs must still be the same nodes the plan meant
               const rest = steps.slice(steps.indexOf(step) + 1).filter((s) => s.ref !== undefined);
               if (rest.length) {
                 const snap = await browser.snapshotPage({ includeOffscreen: true });
                 const names = new Map(snap.nodes.map((n) => [n.ref, n.name.slice(0, 120)]));
-                if (rest.some((s) => names.get(s.ref!) !== label(s.ref))) {
+                if (rest.some((s) => names.get(s.ref!) !== label(s.ref) || browser.refNode(s.ref!) !== nodeOf.get(s.ref!))) {
                   skipped.push("The page changed after that click, so the remaining steps were not run (ask again for the rest).");
                   stop = true;
                   break;
                 }
               }
             } else {
-              const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
+              const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value], abortCheck);
               if (r === "type" && gone()) { // Sleep between clearing the field and typing into it
                 skipped.push("Stopped: Clawd went to sleep.");
                 stop = true;
@@ -532,7 +575,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         if (!onPage && step.do === "type" && prev?.do === "click") {
           filled.push(prev.what ?? "?");
           done.splice(done.lastIndexOf(describe(prev)), 1, `${prev.what ?? "a field"}: ${step.text}`);
-        } else if (step.do !== "scroll") done.push(card);
+        } else if (step.do !== "scroll" && !counted) done.push(card);
       }
       if (hidden) ctx.mascot()?.showInactive();
       hidden = false;

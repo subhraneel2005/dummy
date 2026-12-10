@@ -195,6 +195,8 @@ def wants_notes(question, notes):
 def build_mirror(vault, out, store, sources=None):
     """Redacted copy of every note outside Confidential, plus a map the model reads first.
     sources, if given, is filled with copy name -> original path (for the file icons in the app)."""
+    if not vault_ok(vault):  # also the last gate before copying: never mirror a folder that leads into Confidential
+        raise RuntimeError("the notes folder is not usable (it must be an existing folder outside Confidential)")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out, mode=0o700)
     index = []
@@ -415,14 +417,18 @@ def follow_up(answer, question, notes, shown):
 
 
 def vault_ok(path):
-    """An absolute existing folder that is not (and is not inside) a Confidential folder."""
-    return (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)
-            and not any(part.lower() in SKIP_DIRS for part in path.split(os.sep)))
+    """An absolute existing folder that is not, and does not lead into, a Confidential folder: the path is resolved
+    first, so a link that points into Confidential is refused too."""
+    if not (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)):
+        return False
+    return not any(part.lower() in SKIP_DIRS for p in (path, os.path.realpath(path)) for part in p.split(os.sep))
 
 
 def vault_stamp():
     """Changes whenever a note or the details file changes; cheap enough to check before every question."""
-    newest = os.path.getmtime(pii.STORE)
+    newest = 0
+    with contextlib.suppress(OSError):  # no details file yet: the notes alone decide
+        newest = os.path.getmtime(pii.STORE)
     for folder, dirs, files in os.walk(VAULT):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d.lower() not in SKIP_DIRS]
         for n in files:
@@ -679,8 +685,8 @@ def check_plan(answer, store, page=None):
             continue
         if not page and a.get("do") == "click":
             label = str(a.get("what", ""))
-            blocked = bool(SECRET_LABEL.search(label))
-            if blocked:
+            if SECRET_LABEL.search(label):
+                blocked = True
                 skipped.append(f"“{label[:40]}”: a password or code field (left for you)")
                 continue
         elif not page and a.get("do") in ("type", "key") and blocked:
@@ -706,6 +712,7 @@ def check_plan(answer, store, page=None):
                 step["value"] = str(a.get("value", ""))[:500]
         elif not page and do == "click" and all(isinstance(a.get(k), (int, float)) and 0 <= a[k] <= 1000 for k in "xy"):
             step = {"do": "click", "x": a["x"], "y": a["y"], "what": str(a.get("what", ""))[:80]}
+            blocked = False  # only a valid click on another field ends the block: an invalid one leaves it in place
         elif not page and do == "type" and isinstance(a.get("text"), str):
             step = {"do": "type", "text": a["text"][:500]}
         elif not page and do == "key" and a.get("name") in KEYS:
@@ -1071,6 +1078,10 @@ def selftest():
                      '{"do": "type", "text": "411001"}]}', store)
     assert [a["do"] for a in otp["actions"]] == ["click", "type"] and otp["actions"][1]["text"] == "411001", otp
     assert len(otp["skipped"]) == 3, otp
+    # an invalid click between the code field and the typing does not lift the block
+    gap = check_plan('{"actions": [{"do": "click", "x": 500, "y": 500, "what": "Password"}, {"do": "click", "x": 5000, "y": 1, "what": "Name"},'
+                     '{"do": "type", "text": "hunter2"}]}', store)
+    assert gap["actions"] == [] and len(gap["skipped"]) == 3, gap
     assert not SECRET_LABEL.search("Passport number") and SECRET_LABEL.search("Password") and not SECRET_LABEL.search("Email")
     assert SECRET_LABEL.search("Enter OTP") and SECRET_LABEL.search("Card expiry") and not SECRET_LABEL.search("Team Member 1")
     screen = check_plan('{"actions": [{"do": "click", "x": 500, "y": 1200}, {"do": "click", "x": 10, "y": 20},'
@@ -1126,16 +1137,29 @@ def selftest():
         open(t + "/v/a.md", "w").write("x")
         os.symlink(t + "/gone.md", t + "/v/dangling.md")
         VAULT = t + "/v"
-        assert vault_stamp() > 0
         old = pii.STORE
-        pii.STORE = t + "/nope.json"
-        assert load_store(False) == {}
+        try:  # its own details file: the test must not depend on (or touch) the real one
+            pii.STORE = t + "/details.json"
+            open(pii.STORE, "w").write("{}")
+            assert vault_stamp() > 0
+            pii.STORE = t + "/nope.json"
+            assert load_store(False) == {} and vault_stamp() > 0  # no details file: the notes still decide
+            try:
+                load_store(True)
+                raise AssertionError("notes on must fail without a store")
+            except OSError:
+                pass
+        finally:
+            pii.STORE = old
+    with tempfile.TemporaryDirectory() as t:  # a link that points into Confidential is refused, even though its own
+        os.makedirs(t + "/Confidential/inner")  # path has no such part
+        os.symlink(t + "/Confidential/inner", t + "/innocent")
+        assert not vault_ok(t + "/innocent")
         try:
-            load_store(True)
-            raise AssertionError("notes on must fail without a store")
-        except OSError:
+            build_mirror(t + "/innocent", t + "/out", {})
+            raise AssertionError("a vault leading into Confidential must not be mirrored")
+        except RuntimeError:
             pass
-        pii.STORE = old
     with tempfile.TemporaryDirectory() as t:  # chat list, star, retention that spares starred chats
         CHATS = t + "/c"
         a, b = new_chat(), new_chat()

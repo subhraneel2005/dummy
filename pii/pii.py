@@ -83,13 +83,44 @@ def redact(text, store):
     for _, key, pattern in sorted(found, reverse=True):  # longest first: full name before first name
         text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
     # backstop for details that are not in the store
+    # card numbers first: the shorter ID patterns below would otherwise cut a spaced card and leave its last digits
+    text = re.sub(r"(?<![\d])\d(?:[ -]?\d){12,}(?![\d])", _card_sub, text)  # the whole run: a card is never split across matches
     # the email pattern starts only at the beginning of a word run (else a long run of letters costs quadratic time)
     for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
                     r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+", r"\b\d{3}-\d{2}-\d{4}\b",
                     r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"):  # Aadhaar-like, LinkedIn, SSN, IBAN
         text = re.sub(pattern, "[removed]", text)
-    text = re.sub(r"\b[A-Z]{5}\d{4}[A-Z]\b", "[removed]", text, flags=re.I)  # PAN, either case
-    return re.sub(r"(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])", lambda m: "[removed]" if _luhn(m[0]) else m[0], text)  # card numbers
+    return re.sub(r"\b[A-Z]{5}\d{4}[A-Z]\b", "[removed]", text, flags=re.I)  # PAN, either case
+
+
+def _card_sub(m):
+    """Remove a card number from a run of digits groups ("4111 1111 1111 1111 12"): candidates are consecutive whole
+    groups, 13-19 digits in all, that pass the Luhn check. A valid card next to another number is still caught, and
+    an ordinary long number (which fails the check) is left alone. Every valid candidate goes."""
+    run = m[0]
+    groups = [(g.start(), g.end()) for g in re.finditer(r"\d+", run)]
+    spans = []
+    for i in range(len(groups)):
+        digits = ""
+        for j in range(i, len(groups)):
+            digits += run[groups[j][0]:groups[j][1]]
+            if len(digits) > 19:
+                break
+            if len(digits) >= 13 and _luhn(digits):
+                spans.append((groups[i][0], groups[j][1]))
+    if not spans:
+        return run
+    merged = [list(spans[0])]
+    for a, b in sorted(spans)[1:]:
+        if a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    out, last = [], 0
+    for a, b in merged:
+        out += [run[last:a], "[removed]"]
+        last = b
+    return "".join(out) + run[last:]
 
 
 def _luhn(digits):
@@ -104,6 +135,8 @@ def selftest_extra():
     s = {"name.full": "Test Person", "dob": "03-02-2001", "phone.x": "N/A", "zip": 411001, "bad": None, "blank": "  "}
     assert redact("call N/A about 411001", s) == "call N/A about {{zip}}"  # no crash, no empty match
     assert redact("card 4111111111111111 and 4111 1111 1111 1111", {}).count("[removed]") == 2
+    for text in ("4111111111111111 12", "12 4111111111111111", "ref 4111 1111 1111 1111 99 x", "4111111111111111 41111111 11111111"):
+        assert "4111" not in redact(text, {}) and "[removed]" in redact(text, {}), redact(text, {})
     assert redact("order 1234567890123456", {}) == "order 1234567890123456"  # fails the Luhn check: left alone
     assert "[removed]" in redact("abcde1234f", {}) and "[removed]" in redact("123-45-6789", {}) and "[removed]" in redact("GB82WEST12345698765432", {})
 
