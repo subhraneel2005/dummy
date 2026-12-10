@@ -33,6 +33,11 @@ SMALL_MODEL = "gemini-flash-lite-latest"  # chat, summaries, voice
 # form and screen plans. Measured on an 8-field form: Flash took 58-62 s (past the 60 s limit, so "Do it" failed),
 # Flash-Lite 8 s. Small and fast wins: every plan step is checked here and approved by the user anyway.
 PLAN_MODEL = os.environ.get("COMPANION_PLAN_MODEL", SMALL_MODEL)
+# tried in this order when nothing else is configured (Setup's ordered list replaces it): cheap and fast first
+FALLBACK_MODELS = [SMALL_MODEL, "gemini-flash-latest"]
+CALL_BUDGET = 75      # seconds one request may spend across all models: the app gives up at 240, and a plan needs its time
+COOLDOWN = 180        # a model that just said "overloaded" or "quota" is skipped this long (when another one is left)
+RETRYABLE = {0, 204, 404, 408, 429, 500, 502, 503, 504}  # next model: overloaded, quota, retired, timeout, blocked/empty answer
 
 
 def log(event, **fields):
@@ -557,56 +562,108 @@ class ClaudeSession(Session):
                 return event["result"].strip()
 
 
+class GeminiError(RuntimeError):
+    """A failed Gemini call. status: the HTTP code (0 = no answer: timeout or network; 204 = empty answer). The key is never in it."""
+    def __init__(self, message, status=0, detail=""):
+        super().__init__(message)
+        self.status, self.detail = status, detail
+
+
+def default_chain(key, model=None, task="chat"):
+    """[{key, model}, ...] in the order to try. A model picked in Setup goes first; the rest are the fallbacks."""
+    first = model or (PLAN_MODEL if task == "plan" else SMALL_MODEL)
+    return [{"key": key, "model": m} for m in dict.fromkeys([first, *FALLBACK_MODELS])] if key else []
+
+
+_cool = {}  # (key id, model) -> time until which it is skipped
+
+
+def _cool_id(e):
+    return (hash(e["key"]), e["model"])
+
+
+def gemini_chain(chain, parts, task="chat", budget=None):
+    """Try each {key, model} in order; the next one is used when a model is overloaded (503), over quota (429), retired
+    (404), slow or unreachable, or answers nothing. A bad request (400) stops at once: no model would accept it.
+    A rejected key (401/403) skips the rest of that key. Returns (answer, model). One request never spends more than
+    `budget` seconds in all."""
+    if not chain:
+        raise GeminiError("No Gemini API key saved: open Setup from the tray")
+    now = time.monotonic()
+    ready = [e for e in chain if _cool.get(_cool_id(e), 0) <= now] or list(chain)  # all cooling: try anyway
+    deadline = now + (budget or CALL_BUDGET)
+    bad_keys, last = set(), None
+    for e in ready:
+        left = deadline - time.monotonic()
+        if e["key"] in bad_keys or (last is not None and left < 8):
+            continue
+        try:
+            return gemini_call(e["key"], e["model"], parts, task, timeout=max(5, min(TURN_TIMEOUT, left))), e["model"]
+        except GeminiError as x:
+            last = x
+            if x.status in (401, 403):
+                bad_keys.add(e["key"])
+            elif x.status not in RETRYABLE or (x.status == 204 and task == "voice"):  # silence is not a failure to retry
+                raise
+            if x.status in (429, 503):
+                _cool[_cool_id(e)] = time.monotonic() + COOLDOWN
+            log("gemini-fallback", task=task, model=e["model"], status=x.status)
+    raise last or GeminiError("No usable Gemini model")
+
+
 class GeminiAPI:
     """Direct API call, the way dummy's own chat works: ~1 s, no CLI, no sandbox (it has no tools to sandbox)."""
     turns = 0
 
-    def __init__(self, key, model):
-        if not key:
+    def __init__(self, key, model, chain=None):
+        if not key and not chain:
             raise RuntimeError("No Gemini API key saved: open Setup from the tray")
         # Google's alias for its current Flash-Lite, so a retired model version can't break it again
-        self.key, self.model, self.chosen = key, model or SMALL_MODEL, bool(model)
+        self.key, self.model, self.chain, self.last_model = key, model, chain, None
 
     def turn(self, prompt, image=None, task="chat"):
         parts = [{"text": prompt}]
         if image:
             parts.insert(0, {"inline_data": {"mime_type": image["mime"], "data": image["data"]}})
-        # a model picked in Setup is used for everything; otherwise small for chat, bigger for plans
-        model = self.model if self.chosen or task != "plan" else PLAN_MODEL
-        return gemini_call(self.key, model, parts, task)
+        # Setup's ordered list wins; without one: the model picked there, else small for chat and the plan model for plans
+        answer, self.last_model = gemini_chain(self.chain or default_chain(self.key, self.model, task), parts, task)
+        return answer
 
     def close(self):
         pass
 
 
-def gemini_call(key, model, parts, task="chat"):
+def gemini_call(key, model, parts, task="chat", timeout=None):
     """One generateContent request. The key goes only in a header, so it never shows in errors or argv."""
-    import urllib.error, urllib.request
+    import socket, urllib.error, urllib.request
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     body = json.dumps({"contents": [{"role": "user", "parts": parts}]}).encode()
     req = urllib.request.Request(url, body, {"Content-Type": "application/json", "x-goog-api-key": key})
     started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=TURN_TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=timeout or TURN_TIMEOUT) as r:
             data = json.load(r)
     except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
-        raise RuntimeError(f"Gemini API {e.code}: {e.read()[:200].decode(errors='replace')}")
+        detail = e.read()[:2000].decode(errors="replace")
+        raise GeminiError(f"Gemini API {e.code}: {detail[:200]}", e.code, detail)
+    except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
+        raise GeminiError(f"Gemini API unreachable ({type(e).__name__})", 0)
     use = data.get("usageMetadata", {})
     log("gemini", task=task, model=model, secs=f"{time.monotonic() - started:.1f}", tokens_in=use.get("promptTokenCount"),
         tokens_out=use.get("candidatesTokenCount"), image=any("inline_data" in p for p in parts))
     parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
     answer = "".join(p.get("text", "") for p in parts).strip()
     if not answer:
-        raise RuntimeError("Gemini API returned no text")
+        raise GeminiError("Gemini API returned no text", 204)
     return answer
 
 
-def transcribe(key, audio):
+def transcribe(key, audio, chain=None):
     """Voice input: the recording (16 kHz mono WAV) goes to Gemini, which returns the words."""
-    if not key:
+    if not key and not chain:
         raise RuntimeError("Voice needs a Gemini API key: add one in Setup (any brain can stay selected)")
     try:
-        text = gemini_call(key, SMALL_MODEL, [
+        text, _ = gemini_chain(chain or default_chain(key), [
             {"inline_data": {"mime_type": "audio/wav", "data": audio}},
             {"text": "Transcribe this recording exactly. Reply with the spoken words only, nothing else. "
                      "If nothing is said, reply with nothing."}], "voice")
@@ -764,14 +821,14 @@ class Brain:
                 else:  # not a real absolute folder, or inside Confidential: keep the folder in use
                     log("vault-refused")
                     config = {k: v for k, v in config.items() if k != "vault"}
-            if any(config.get(k) != self.config.get(k) for k in ("backend", "key", "model")):
+            if any(config.get(k) != self.config.get(k) for k in ("backend", "key", "model", "chain")):
                 self.drop()
             self.config = {**self.config, **config}
 
     def _new_session(self):
         b, c = self.config["backend"], self.config
         if b == "gemini-api":
-            return GeminiAPI(c.get("key"), c.get("model"))
+            return GeminiAPI(c.get("key"), c.get("model"), c.get("chain"))
         if b == "claude":
             return ClaudeSession(c.get("key"), c.get("model"))
         return Session()
@@ -903,16 +960,17 @@ class Brain:
         if sum(len(t["q"]) + len(t["a"]) for t in chat["turns"][chat["summarized"]:]) < COMPACT_AT or not open_turns:
             return
         key = self.config.get("gemini_key") or (self.config.get("key") if self.config["backend"] == "gemini-api" else "")
-        if not key:
+        chain = self.config.get("chain") or default_chain(key)
+        if not chain:
             return
         text = "\n\n".join(f"User: {t['q']}\nClawd: {t['a']}" for t in open_turns)
         try:
-            summary = gemini_call(key, SMALL_MODEL, [{"text": (
+            summary, _ = gemini_chain(chain, [{"text": (
                 "Summarise this conversation between a user and their assistant Clawd in at most 150 words, as notes "
                 "for Clawd to continue it: facts the user stated (names, preferences, decisions), open questions, "
                 "and what was answered. Keep {{placeholders}} exactly as written.\n\n"
                 + (f"Earlier summary:\n{chat['summary']}\n\n" if chat["summary"] else "") + text)}], "compact")
-        except RuntimeError as e:
+        except (RuntimeError, GeminiError) as e:
             log("compact-failed", error=type(e).__name__)
             return
         with self.lock:
@@ -975,7 +1033,7 @@ def serve():
                 elif "history" in msg:
                     print(json.dumps(brain.history(msg["history"])), flush=True)
                 elif "transcribe" in msg:
-                    print(json.dumps({"text": transcribe(brain.config.get("gemini_key"), msg["transcribe"])}), flush=True)
+                    print(json.dumps({"text": transcribe(brain.config.get("gemini_key"), msg["transcribe"], brain.config.get("chain"))}), flush=True)
                 elif "act" in msg:
                     print(json.dumps(brain.act(msg["act"], msg.get("page"), msg.get("image"), msg.get("done"))), flush=True)
             except Exception as e:
@@ -1224,7 +1282,65 @@ def selftest():
             assert b.stamp is None and first[0] == os.path.realpath(t + "/ok")
         finally:
             VAULT, MIRROR = saved, saved_mirror
+    selftest_fallback()
     print("selftest ok")
+
+
+def selftest_fallback():
+    """Overloaded or over-quota models hand over to the next one; a bad request or key does not."""
+    global gemini_call
+    real, calls = gemini_call, []
+    def fake(script):
+        def f(key, model, parts, task="chat", timeout=None):
+            calls.append((key, model))
+            r = script.get((key, model), "ok")
+            if r != "ok":
+                raise GeminiError(f"Gemini API {r}", r)
+            return f"answer from {model}"
+        return f
+    chain = [{"key": "A", "model": "m1"}, {"key": "A", "model": "m2"}, {"key": "B", "model": "m3"}]
+    try:
+        _cool.clear()
+        gemini_call = fake({("A", "m1"): 503})  # overloaded: the next model answers
+        assert gemini_chain(chain, [{"text": "x"}]) == ("answer from m2", "m2") and calls == [("A", "m1"), ("A", "m2")], calls
+        calls.clear()  # ...and m1 is skipped while it cools down
+        assert gemini_chain(chain, [{"text": "x"}])[1] == "m2" and calls == [("A", "m2")], calls
+        for status, expect in ((400, 1), (401, 2), (429, 2), (404, 2), (0, 2)):  # calls made when the first model fails with this
+            _cool.clear(); calls.clear()
+            gemini_call = fake({("A", "m1"): status, ("A", "m2"): status if status == 401 else "ok"})
+            try:
+                out = gemini_chain(chain, [{"text": "x"}])
+            except GeminiError:
+                out = None
+            assert len(calls) == expect, (status, calls)
+            if status == 400:
+                assert out is None  # a bad request is not retried anywhere
+            if status == 401:
+                assert out == ("answer from m3", "m3") and ("A", "m2") not in calls, (out, calls)  # a rejected key is skipped whole
+        _cool.clear(); calls.clear()
+        gemini_call = fake({("A", "m1"): 503, ("A", "m2"): 503, ("B", "m3"): 503})
+        try:
+            gemini_chain(chain, [{"text": "x"}]); raise AssertionError("must fail when every model fails")
+        except GeminiError as e:
+            assert e.status == 503 and len(calls) == 3
+        calls.clear()  # every model cooling: tried anyway rather than refusing
+        try: gemini_chain(chain, [{"text": "x"}])
+        except GeminiError: pass
+        assert len(calls) == 3, calls
+        _cool.clear(); calls.clear()  # the time budget: no second model is started with seconds left
+        gemini_call = fake({("A", "m1"): 503})
+        try: gemini_chain(chain, [{"text": "x"}], budget=3)
+        except GeminiError: pass
+        assert calls == [("A", "m1")], calls
+        _cool.clear(); calls.clear()  # silence in a recording is not retried on every model
+        gemini_call = fake({("A", "m1"): 204})
+        try: gemini_chain(chain, [{"text": "x"}], "voice")
+        except GeminiError: pass
+        assert len(calls) == 1, calls
+        assert default_chain("K", None)[0]["model"] == SMALL_MODEL and len(default_chain("K", "mine")) == 3 and default_chain("", None) == []
+    finally:
+        gemini_call = real
+        _cool.clear()
 
 
 if __name__ == "__main__":
