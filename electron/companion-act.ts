@@ -495,17 +495,23 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               try {
                 await browser.clickRef(step.ref!, abortCheck, verify);
               } catch (e) {
-                if ((e as Error).message !== "needs-approval") throw e;
+                // "needs-approval": the click was NOT made (it would submit); "submit-blocked": it was made and only
+                // its submission was held, so approving resumes that submission and must not click again
+                const why = (e as Error).message;
+                if (why !== "needs-approval" && why !== "submit-blocked") throw e;
                 submitRefs.add(step.ref!);
                 const t = Date.now();
                 const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
                 waited += Date.now() - t;
                 if (d === "no" || gone()) {
+                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => false);
+                  if (why === "submit-blocked") { done.push(card); counted = true; } // the click itself did happen
                   skipped.push(`${describe(step)} (not approved; stopped here)`);
                   stop = true;
                   break;
                 }
-                await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
+                if (why === "submit-blocked") await browser.resumeBlockedSubmit(true);
+                else await browser.clickRef(step.ref!, abortCheck); // confirmed: no second question
               }
               done.push(card); // the click happened: it is recorded even if the page then changed under later steps
               counted = true;

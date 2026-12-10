@@ -479,7 +479,7 @@ export function takeScreenshot(): Promise<Buffer> {
 
 /** Clicks a snapshot ref, scrolling it into view first so the box is real. */
 const SUBMIT_GUARD_ON = `(() => {
-  const g = { blocked: false, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; } };
+  const g = { blocked: false, pending: null, fn: (e) => { e.preventDefault(); e.stopImmediatePropagation(); g.blocked = true; g.pending = { form: e.target, submitter: e.submitter }; } };
   window.__clawdSubmitGuard = g;
   document.addEventListener("submit", g.fn, true);
   return true;
@@ -489,6 +489,7 @@ const SUBMIT_GUARD_OFF = `(() => {
   if (!g) return false;
   document.removeEventListener("submit", g.fn, true);
   delete window.__clawdSubmitGuard;
+  if (g.blocked) window.__clawdBlockedSubmit = g.pending; // kept: the click has already run, only its submission is held
   return g.blocked;
 })()`
 
@@ -517,7 +518,7 @@ export function clickRef(
     } finally {
       blocked = verify ? Boolean(await session.evaluate<boolean>(SUBMIT_GUARD_OFF).catch(() => false)) : false
     }
-    if (blocked) throw new Error("needs-approval") // a submission was attempted and stopped: ask before doing it
+    if (blocked) throw new Error("submit-blocked") // the click ran, its submission was held: ask, then resume it (no second click)
     // A click often navigates, but usually does not. Wait only if it does.
     await settleAfterAction(session, before)
     return requirePage()
@@ -541,6 +542,21 @@ export function callRef<T>(ref: number, functionDeclaration: string, args: unkno
   return mutex.run(async () => {
     const session = await activeSession()
     return session.callOn<T>(refs.resolve(ref), functionDeclaration, args, abort)
+  })
+}
+
+/** After a click whose submission was held ("submit-blocked"): submit it once (go) or drop it. It never clicks again,
+ *  so the click's own handlers do not run twice. */
+export function resumeBlockedSubmit(go: boolean): Promise<boolean> {
+  return mutex.run(async () => {
+    const session = await activeSession()
+    return session.evaluate<boolean>(`(() => {
+      const b = window.__clawdBlockedSubmit;
+      delete window.__clawdBlockedSubmit;
+      if (!b || !${go ? "true" : "false"}) return false;
+      try { b.form.requestSubmit(b.submitter || undefined); } catch (e) { b.form.requestSubmit(); }
+      return true;
+    })()`)
   })
 }
 

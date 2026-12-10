@@ -40,10 +40,12 @@ const SWAP_FORM = `<!doctype html><title>Swap form</title>
 <button id="swap" onclick="document.getElementById('f').outerHTML = '<form id=f><label>Full name <input id=name2></label></form>'">Next</button>
 <form id="f"><label>Full name <input id="name"></label></form>`; // clicking Next replaces the form with another that looks the same
 const POINTER_FORM = `<!doctype html><title>Pointer form</title>
-<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'">
+<form onsubmit="event.preventDefault(); document.title = 'SUBMITTED:' + document.getElementById('n').value">
+  <input type="hidden" id="n" value="0">
   <label>Full name <input id="name"></label>
-  <button id="go" type="button" onmousedown="this.type = 'submit'">Proceed</button>
-</form>`; // a pointer handler turns the button into a submit control AFTER any check
+  <button id="go" type="button" onmousedown="this.type = 'submit'"
+    onclick="document.getElementById('n').value = Number(document.getElementById('n').value) + 1">Proceed</button>
+</form>`; // a pointer handler turns the button into a submit control AFTER any check; each click counts itself
 const STORE = { "name.full": "Test Person", "address.country": "India", dob: "2001-02-03", bio: "b".repeat(2500) }; // fake
 
 const failures = [];
@@ -261,6 +263,17 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     }, mascot: () => w });
     const c = await cardsOf(w);
     check("a button flipped by a pointer handler cannot submit unapproved", c.length === 2 && c[1].includes("\u26a0") && browser.pageInfo().title === "Pointer form" && r.skipped.some((x) => x.includes("not approved")), JSON.stringify([c, browser.pageInfo().title, r]));
+  }
+
+  // ...and when the user APPROVES the held submission it is resumed, not re-clicked: the click's own handler (it counts)
+  // has run exactly once
+  {
+    const w = await standIn("true");
+    await act(`click it at ${url}pointer`, { request: async (msg) => {
+      const ref = msg.page.fields.find((f) => f.name.includes("Proceed") && f.role === "button")?.ref;
+      return planVia(JSON.stringify({ say: "x", actions: [{ do: "click", ref }] }), msg.page);
+    }, mascot: () => w });
+    check("an approved, held submission is resumed without clicking again", browser.pageInfo().title === "SUBMITTED:1", browser.pageInfo().title);
   }
 
   // a long value goes in as several chunks: Sleep between them stops the rest; uninterrupted, all of it goes in
