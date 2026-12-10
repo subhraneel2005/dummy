@@ -312,8 +312,8 @@ let pending: ((reply: unknown) => void) | null = null;
 // ---------- usage dial: the brain counts requests per model and Pacific day in usage.json (no text in it) ----------
 function nextPacificMidnight(now = Date.now()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour12: false, hour: "numeric", minute: "numeric", second: "numeric" })
-    .formatToParts(now).map((x) => [x.type, Number(x.value) % 24])) as Record<string, number>;
-  return now + (86400 - (p.hour! * 3600 + p.minute! * 60 + p.second!)) * 1000; // an hour off on the two days a year the clocks change
+    .formatToParts(now).map((x) => [x.type, Number(x.value)])) as Record<string, number>;
+  return now + (86400 - ((p.hour! % 24) * 3600 + p.minute! * 60 + p.second!)) * 1000; // only the hour can read 24 (midnight) // an hour off on the two days a year the clocks change
 }
 
 function readUsage() {

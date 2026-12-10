@@ -6,14 +6,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-APP_DIRS = (
-    "~/.local/share/applications",
-    "/usr/local/share/applications",
-    "/usr/share/applications",
-    "/var/lib/snapd/desktop/applications",
-    "/var/lib/flatpak/exports/share/applications",
-    "~/.local/share/flatpak/exports/share/applications",
-)
+def app_dirs():
+    """The search directories in priority order: XDG_DATA_HOME, then XDG_DATA_DIRS (default /usr/local/share:/usr/share),
+    then the snap and flatpak export folders, which a desktop session adds to XDG_DATA_DIRS but a launcher may not."""
+    home = os.environ.get("XDG_DATA_HOME") or "~/.local/share"
+    dirs = [home] + [d for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
+    dirs = [os.path.join(d, "applications") for d in dirs]
+    dirs += ["/var/lib/snapd/desktop/applications", "/var/lib/flatpak/exports/share/applications",
+             "~/.local/share/flatpak/exports/share/applications"]
+    return tuple(dict.fromkeys(dirs))
+
+
+APP_DIRS = app_dirs()
 _MAX_FILE_SIZE = 64 * 1024
 
 
@@ -49,7 +53,7 @@ def _desktop_fields(path):
 
 def installed_apps(dirs=None):
     """Return visible application entries, with higher-priority dirs first."""
-    roots = APP_DIRS if dirs is None else dirs
+    roots = app_dirs() if dirs is None else dirs
     found, seen = {}, set()  # seen: an earlier directory's entry hides a later one with the same id, even a hidden one
     for root in roots:
         root = os.path.expanduser(os.fspath(root))
@@ -95,9 +99,9 @@ def resolve(query, apps):
     if len(query_norm) < 2:
         return None
 
-    for app in apps:
-        if _normalise(app.get("name", "")) == query_norm:
-            return app
+    exact = [app for app in apps if _normalise(app.get("name", "")) == query_norm]
+    if exact:  # two entries with the same name (two Firefox) are ambiguous, not "the first one"
+        return exact[0] if len(exact) == 1 else None
     for app in apps:
         app_id = app.get("id", "")
         if app_id.lower().endswith(".desktop"):
@@ -129,6 +133,15 @@ def names_for_prompt(apps, limit=60):
 
 
 def selftest():
+    old = dict(os.environ)
+    try:
+        os.environ["XDG_DATA_HOME"], os.environ["XDG_DATA_DIRS"] = "/h", "/opt/co/share:/usr/share"
+        d = app_dirs()
+        assert d[0] == "/h/applications" and d[1] == "/opt/co/share/applications" and "/usr/share/applications" in d and "/var/lib/snapd/desktop/applications" in d, d
+    finally:
+        os.environ.clear(); os.environ.update(old)
+    twins = [{"id": "a.desktop", "name": "Firefox"}, {"id": "b.desktop", "name": "Firefox"}, {"id": "c.desktop", "name": "Files"}]
+    assert resolve("firefox", twins) is None and resolve("files", twins)["id"] == "c.desktop"  # a duplicate name is ambiguous
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         first = root / "first"
