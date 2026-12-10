@@ -3,7 +3,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, scre
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, sep } from "node:path";
+import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
 import { abortAct, act, registerAct, screenModeOn, setScreenMode } from "./companion-act.js";
 import {
@@ -99,6 +99,7 @@ function createWindow() {
   win.on("closed", () => {
     win = null;
     stopWalk();
+    stopDrag(); // the page can be gone mid-drag (Sleep, a crash): the next drag must start clean
     updatePolling();
   });
   asleep = false; // a new page starts awake
@@ -202,6 +203,11 @@ function onMoved() {
 let walkTimer: NodeJS.Timeout | null = null;
 const WALK_SPEED = 70; // px per second: an easy stroll
 
+let dragTimer: NodeJS.Timeout | null = null;
+function stopDrag() {
+  if (dragTimer) clearInterval(dragTimer);
+  dragTimer = null;
+}
 let walkHome: { x: number; y: number } | null = null; // where a climb started: an interrupted climb goes back there
 function stopWalk() {
   if (walkTimer) clearInterval(walkTimer);
@@ -320,6 +326,7 @@ function startBrain() {
   const child = spawn("python3", ["-B", brain, "serve"]);
   brainProc = child;
   child.stderr.resume();
+  child.stdin.on("error", () => {}); // a brain that already exited: no uncaught EPIPE ("exit" below reports it)
   let inbox = ""; // this child's own partial output: never mixed with a replacement process's
   child.stdout.on("data", (chunk) => {
     if (brainProc !== child) return; // a stopped brain that is still finishing must not answer the next question
@@ -350,24 +357,38 @@ function startBrain() {
   buildMenu();
 }
 
-function stopBrain() {
+function stopBrain(now = false) {
   const child = brainProc;
   if (!child) return;
   brainProc = null; // the exit handler then ignores this child
   pending?.({ error: "Companion turned off." });
   pending = null;
   child.stdin.end(); // EOF: brain.py closes the model and the keyring proxy itself
-  setTimeout(() => child.exitCode === null && child.kill("SIGTERM"), 5000);
+  // on quit the app exits before a timer would fire, and the brain only sees EOF after its current question
+  if (now) child.kill("SIGTERM");
+  else setTimeout(() => child.exitCode === null && child.kill("SIGTERM"), 5000);
   buildMenu();
 }
 
 // The brain answers one request at a time, so requests wait in line here: two at once (the chat list and a
 // question, say) can never share the one `pending` slot and swap answers.
+const REQUEST_TIMEOUT = 240_000; // above the brain's worst case: a 60 s turn, one retry, a follow-up and a note rebuild
 let queue: Promise<unknown> = Promise.resolve();
 function request(msg: object): Promise<unknown> {
   const run = () => new Promise<unknown>((resolve) => {
     if (!brainProc) startBrain();
-    pending = resolve;
+    // a wedged brain (a hung mount, a stalled model) must not leave the panel on its dots for ever
+    const timer = setTimeout(() => {
+      if (pending !== done) return;
+      pending = null;
+      resolve({ error: "The brain did not answer in time. It was restarted: try again." });
+      stopBrain();
+    }, REQUEST_TIMEOUT);
+    const done = (reply: unknown) => {
+      clearTimeout(timer);
+      resolve(reply);
+    };
+    pending = done;
     send(msg);
   });
   const result = queue.then(run, run);
@@ -384,10 +405,14 @@ function ask(question: string): Promise<unknown> {
 
 // GNOME's own picker via the screenshot portal. The mascot hides meanwhile so it is not in the picture;
 // the file the portal saved is read and deleted, so no screenshot is left on disk.
+let screenshotting = false; // one picker at a time
 function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
+  if (screenshotting) return Promise.resolve({ error: "A screenshot is already being taken." });
+  screenshotting = true;
   win?.hide();
   return new Promise((resolve) => {
     execFile("python3", ["-I", screenshotScript], { timeout: 130_000 }, (err, stdout) => {
+      screenshotting = false;
       if (on) win?.showInactive();
       const path = stdout.trim();
       if (err) return resolve({ error: "Screenshot failed: " + (err.message.split("\n")[0] ?? "") });
@@ -555,32 +580,54 @@ function brainStatus(): Promise<unknown> {
       }));
 }
 
+// the notes folder: an absolute existing folder, never a Confidential one (or inside one); else the one in use
+function vaultChoice(raw: unknown): string {
+  const v = typeof raw === "string" ? raw.trim() : "";
+  if (!v) return settings.vault;
+  try {
+    if (!isAbsolute(v) || !statSync(v).isDirectory() || v.split(sep).some((part) => part.toLowerCase() === "confidential")) {
+      return settings.vault;
+    }
+  } catch {
+    return settings.vault;
+  }
+  return v;
+}
+
 function registerIpc() {
-  ipcMain.on("companion:fit", (event, w: unknown, h: unknown, open: unknown, form: unknown) => {
+  // every companion channel answers only the mascot page; the setup page has its own checks (setup:*)
+  const fromMascot = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => Boolean(win && e.sender === win.webContents);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const handleMascot = (channel: string, fn: (e: Electron.IpcMainInvokeEvent, ...a: any[]) => unknown) =>
+    ipcMain.handle(channel, (e, ...a) => (fromMascot(e) ? fn(e, ...a) : null));
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const onMascot = (channel: string, fn: (e: Electron.IpcMainEvent, ...a: any[]) => void) =>
+    ipcMain.on(channel, (e, ...a) => { if (fromMascot(e)) fn(e, ...a); });
+  onMascot("companion:fit", (event, w: unknown, h: unknown, open: unknown, form: unknown) => {
     if (!win || event.sender !== win.webContents || typeof w !== "number" || typeof h !== "number") return;
     if (!(w > 0 && w < 2000 && h > 0 && h < 2000)) return;
     fit(w, h, open === true, form === true);
   });
   // links in answers: https only, opened in the default browser (the page itself never navigates)
-  ipcMain.on("companion:open-link", (_event, url: unknown) => {
+  onMascot("companion:open-link", (_event, url: unknown) => {
     if (typeof url !== "string" || url.length > 2000) return;
     try {
       if (new URL(url).protocol === "https:") shell.openExternal(url);
     } catch {}
   });
-  ipcMain.on("companion:asleep", (_event, value: unknown) => {
+  onMascot("companion:asleep", (_event, value: unknown) => {
     asleep = value === true;
     updatePolling();
   });
-  ipcMain.on("companion:drag", (event, i: unknown) => {
+  onMascot("companion:drag", (event, i: unknown) => {
     const f = typeof i === "number" ? files[i] : undefined;
     if (f) event.sender.startDrag({ file: f.path, icon: f.icon });
   });
-  ipcMain.on("companion:show-file", (_event, i: unknown) => {
+  onMascot("companion:show-file", (_event, i: unknown) => {
     const f = typeof i === "number" ? files[i] : undefined;
     if (f) shell.openPath(f.path);
   });
-  ipcMain.handle("companion:ask", async (_event, question: unknown) => {
+  handleMascot("companion:ask", async (_event, question: unknown) => {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still thinking about the last one.", shotUsed: false }; // the screenshot stays pending
     busy = true;
@@ -610,7 +657,7 @@ function registerIpc() {
 
   // "Do it": fill a form in Clawd's browser or act on the screen, each step approved on a card (companion-act.ts)
   registerAct(() => win);
-  ipcMain.handle("companion:act", async (_event, text: unknown) => {
+  handleMascot("companion:act", async (_event, text: unknown) => {
     if (typeof text !== "string" || !text.trim() || text.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still busy with the last one." };
     busy = true;
@@ -625,9 +672,9 @@ function registerIpc() {
     }
   });
 
-  ipcMain.handle("companion:screenshot", async () => (busy ? { error: "Still thinking." } : takeScreenshot()));
-  ipcMain.on("companion:clear-shot", () => (shot = null));
-  ipcMain.handle("companion:transcribe", async (_event, wav: unknown) => {
+  handleMascot("companion:screenshot", async () => (busy ? { error: "Still thinking." } : takeScreenshot()));
+  onMascot("companion:clear-shot", () => (shot = null));
+  handleMascot("companion:transcribe", async (_event, wav: unknown) => {
     if (!(wav instanceof Uint8Array) || wav.length < 1000 || wav.length > 10_000_000) return { error: "No usable recording." };
     if (busy) return { error: "Still thinking about the last one." };
     busy = true;
@@ -639,19 +686,19 @@ function registerIpc() {
       buildMenu();
     }
   });
-  ipcMain.handle("companion:stroll", () => stroll());
+  handleMascot("companion:stroll", () => stroll());
   // the conversation to show when the panel opens: the current one, or the newest recent one on disk
-  ipcMain.handle("companion:history", async () => {
+  handleMascot("companion:history", async () => {
     const gen = chatGen;
     const r = (await request({ history: chatId })) as { chat?: string | null; turns?: unknown[] };
     if (gen !== chatGen) return { turns: [], stale: true }; // New chat, another chat or a question came first
     chatId = r.chat ?? null;
     return r;
   });
-  ipcMain.on("companion:new-chat", () => newChat());
+  onMascot("companion:new-chat", () => newChat());
   // previous chats: list, open one, star (kept forever), delete. All wait in line behind other brain requests.
-  ipcMain.handle("companion:chats", () => request({ chats: true }));
-  ipcMain.handle("companion:open-chat", async (_event, id: unknown) => {
+  handleMascot("companion:chats", () => request({ chats: true }));
+  handleMascot("companion:open-chat", async (_event, id: unknown) => {
     if (busy || typeof id !== "string" || !CHAT_ID.test(id)) return { turns: [] };
     const gen = ++chatGen;
     chatId = id;
@@ -660,12 +707,12 @@ function registerIpc() {
     if (r.missing) chatId = null; // gone since the list was drawn: never continue (or show) another chat instead
     return r;
   });
-  ipcMain.on("companion:star-chat", (_event, id: unknown, starred: unknown) => {
+  onMascot("companion:star-chat", (_event, id: unknown, starred: unknown) => {
     if (typeof id !== "string") return;
     if (!brainProc) startBrain();
     send({ star: id, on: starred === true });
   });
-  ipcMain.handle("companion:delete-chat", async (_event, id: unknown) => {
+  handleMascot("companion:delete-chat", async (_event, id: unknown) => {
     if (typeof id !== "string" || !CHAT_ID.test(id)) return { ok: false };
     const r = (await request({ delete_chat: id })) as { deleted?: boolean };
     if (r.deleted && id === chatId) newChat();
@@ -673,30 +720,30 @@ function registerIpc() {
   });
   // dragging the mascot itself: once the page says a drag started, the window follows the real cursor (read
   // here, so it cannot drift the way page coordinates do while the window moves under them) until the release
-  let dragTimer: NodeJS.Timeout | null = null;
-  ipcMain.on("companion:drag-start", (event) => {
+  onMascot("companion:drag-start", (event) => {
     if (!win || event.sender !== win.webContents || dragTimer) return;
     stopWalk();
     const b = win.getBounds(), c = screen.getCursorScreenPoint();
     const off = { x: c.x - b.x, y: c.y - b.y };
+    const until = Date.now() + 120_000; // a drag never lasts this long: a lost release cannot leave it running
     dragTimer = setInterval(() => {
+      if (!win || Date.now() > until) return stopDrag();
       const p = screen.getCursorScreenPoint();
-      win?.setPosition(p.x - off.x, p.y - off.y);
+      win.setPosition(p.x - off.x, p.y - off.y);
     }, 16);
   });
-  ipcMain.on("companion:drag-end", () => {
-    if (dragTimer) clearInterval(dragTimer);
-    dragTimer = null;
+  onMascot("companion:drag-end", () => {
+    stopDrag();
     if (win) win.setBounds(clampToScreen(win.getBounds()));
     onMoved(); // saves the place and picks the side to open towards
   });
-  ipcMain.handle("companion:screen-mode", async (_event, want: unknown) => {
+  handleMascot("companion:screen-mode", async (_event, want: unknown) => {
     await toggleScreenMode(want === true);
     return screenModeOn();
   });
-  ipcMain.on("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
-  ipcMain.on("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
-  ipcMain.handle("companion:speak", () => speak(lastAnswer));
+  onMascot("companion:reminded", (_event, later: unknown) => scheduleWater(later === true ? 10 * 60 * 1000 : WATER_EVERY));
+  onMascot("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
+  handleMascot("companion:speak", () => speak(lastAnswer));
 
   // setup page: only these calls, and only from the setup window
   const fromSetup = (event: Electron.IpcMainInvokeEvent) => setupWin && event.sender === setupWin.webContents;
@@ -749,7 +796,7 @@ function registerIpc() {
     applySettings({
       backend,
       model: typeof r.model === "string" ? r.model.trim().slice(0, 100) : "",
-      vault: typeof r.vault === "string" && r.vault.trim() ? r.vault.trim() : settings.vault,
+      vault: vaultChoice(r.vault),
       useNotes: r.useNotes !== false,
       reactClaude: r.reactClaude === true,
       roam: r.roam !== false,
@@ -803,7 +850,7 @@ if (!app.requestSingleInstanceLock()) {
     void setScreenMode(false);
     stopWatch?.();
     if (speaker) speak("");
-    stopBrain();
+    stopBrain(true);
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(sig, () => app.quit());
   registerIpc();

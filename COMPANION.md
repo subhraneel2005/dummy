@@ -206,13 +206,20 @@ Measured idle on one laptop:
 
 ## Limits
 
-- Redaction only catches what is in your details file, plus email, phone and ID-number patterns.
+- Answers never fill in a password, card or other secret key from your details file, and a link whose address holds
+  a placeholder is shown as plain text (one click could otherwise carry the real value out).
+- A malformed entry in the details file (a date not written YYYY-MM-DD, a phone number with no digits) is skipped
+  instead of breaking every question. The notes folder must be an absolute folder that is not inside a
+  `Confidential` folder; otherwise the folder in use is kept.
+- Redaction only catches what is in your details file, plus patterns for email, phone, Aadhaar, PAN, SSN, IBAN and
+  card numbers (Luhn-checked).
 - Note picking is word matching, not meaning: a question worded differently from the note can miss it.
 - `agy` signs in through the system keyring. The sandbox may read that one entry only; `check` verifies others are refused.
 - City, state and the GitHub handle are not replaced.
 - The sandbox shares the network.
 - Screenshots (📷 Screen and Control screen) and voice recordings go to the model as they are; they cannot be redacted.
-- Control screen assumes one monitor: click points are measured on a screenshot of the whole screen.
+- Control screen works with one monitor: with several it stops with a message, because the screenshot would show all
+  of them while remote control targets one (clicks would land in the wrong place).
 - Clawd cannot check where a screen click landed before it types; the card says what it aims at, you approve it.
 - Claude Code reactions cannot tell when Claude is waiting for your input; the logs do not show it reliably.
 - Codex is not offered as a brain yet: it would need its login copied into the sandbox.

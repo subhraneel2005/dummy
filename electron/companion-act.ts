@@ -2,7 +2,7 @@
 // The model plans once, from placeholders only (pii/brain.py fills the values locally). Every step is then
 // shown on a card in the mascot window and runs only after the user clicks Approve for that exact step.
 // A deny or a 2-minute silence stops the whole plan. Nothing that happens afterwards goes back to the model.
-import { BrowserWindow, ipcMain } from "electron";
+import { BrowserWindow, ipcMain, screen } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
@@ -144,10 +144,10 @@ const SET_VALUE = `function (v) {
 /** Fields the companion never types into, whatever the plan says. Exported for the test. */
 export function secretField(info: { type: string; hint: string }) {
   return info.type === "password" || /\bcc-|password|one-time-code/i.test(info.hint) ||
-    /pass(word|code)?\b|cvv|cvc|card.?(num|no)|iban|otp|\bpin\b(?!\s*code)/i.test(info.hint);
+    /pass(word|code)?\b|cvv|cvc|\bcsc\b|card.?(num|no)|iban|\botp\b|\btotp\b|\bpin\b(?!\s*code)|one.?time|verification|security.?code|auth(entication)?.?code|\b2fa\b|\bmfa\b|recovery.?code/i.test(info.hint);
 }
 
-const SUBMITS = /submit|send|pay|buy|order|sign ?up|register|confirm|place|apply|save|post|delete/i;
+const SUBMITS = /submit|send|pay|buy|order|sign ?(up|in)|log ?in|register|confirm|place|apply|save|post|delete|continue|next|finish|checkout|subscribe|book|donate|add to (cart|bag)/i;
 
 // runs in the page with `this` = the element: does clicking it submit a form, whatever its label says?
 // (a <button> inside a form submits by default; so do input[type=submit|image])
@@ -174,6 +174,8 @@ function startRemote(onExit?: () => void) {
   }
   const proc = spawn("python3", ["-I", join(scripts, "remote.py")], { stdio: ["pipe", "pipe", "ignore"] });
   proc.on("exit", () => onExit?.());
+  proc.on("error", () => {}); // python3 missing: the lines below end and next() reports "screen control stopped"
+  proc.stdin.on("error", () => {}); // a helper that already exited: no uncaught EPIPE
   const lines = createInterface({ input: proc.stdout })[Symbol.asyncIterator]();
   const next = async () => {
     const r = await lines.next();
@@ -195,7 +197,7 @@ function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
   mascot?.hide(); // not in the picture
   return new Promise((resolve, reject) =>
     execFile("python3", ["-I", join(scripts, "screenshot.py"), "--full"], { timeout: 60_000 }, (err, out) => {
-      mascot?.showInactive();
+      if (mascot && !mascot.isDestroyed()) mascot.showInactive(); // it may have been destroyed meanwhile (Sleep)
       const path = out.trim();
       if (err || !path) return reject(new Error("Screenshot failed or was refused."));
       try {
@@ -273,6 +275,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
   // control-screen mode acts on the screen unless the request names a web address
   const onPage = !(screenSession && !url) &&
     Boolean(pageWin && browser.status().page && !browser.status().page!.url.startsWith("about:"));
+  // the screenshot shows every monitor but the remote-control session targets one: the click positions would be
+  // wrong. Refuse rather than click somewhere else.
+  if (!onPage && !FAKE_SCREEN && screen.getAllDisplays().length > 1) {
+    return { error: "Control screen works with one monitor for now: disconnect or mirror the others, then try again." };
+  }
   let fields: { ref: number; role: string; name: string }[] = [];
   const done: string[] = [];
   const skipped: string[] = [];
@@ -351,7 +358,8 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
       if (!all && steps.length > 1) {
         const t = Date.now();
         const list = steps.map((s, i) => `${i + 1}. ${describe(s)}${risky(s) ? "  ⚠ may submit or send (asks again)" : ""}`).join("\n");
-        const head = (plan.say ? plan.say + "\n\n" : "") + (pass ? `More of the form (part ${pass + 1}):\n` : "");
+        const head = (plan.say ? plan.say + "\n\n" : "") +
+          (pass ? `More of the form (part ${pass + 1}). This look sent a new screenshot, which shows what was typed so far.\n` : "");
         const d = await approve(ctx.mascot(), head + list, true);
         waited += Date.now() - t;
         if (d === "no") {
@@ -407,8 +415,27 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         const tStep = Date.now();
         if (onPage) {
           try {
-            if (step.do === "click") await browser.clickRef(step.ref!);
-            else {
+            if (step.do === "fill") { // the field may have changed while the card waited: check again, right before typing
+              const again = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
+              if (secretField(again)) {
+                skipped.push(`“${label(step.ref)}”: a password or payment field (left for you)`);
+                continue;
+              }
+            }
+            if (step.do === "click") {
+              await browser.clickRef(step.ref!);
+              // a click can change the page (Next, a menu): the later refs must still be the fields the plan meant
+              const rest = steps.slice(steps.indexOf(step) + 1).filter((s) => s.ref !== undefined);
+              if (rest.length) {
+                const snap = await browser.snapshotPage({ includeOffscreen: true });
+                const names = new Map(snap.nodes.map((n) => [n.ref, n.name.slice(0, 120)]));
+                if (rest.some((s) => names.get(s.ref!) !== label(s.ref))) {
+                  skipped.push("The page changed after that click, so the remaining steps were not run (ask again for the rest).");
+                  stop = true;
+                  break;
+                }
+              }
+            } else {
               const r = await browser.callRef<string>(step.ref!, SET_VALUE, [step.value]);
               if (r === "type") await browser.typeRef(step.ref!, step.value!);
               else if (r) {

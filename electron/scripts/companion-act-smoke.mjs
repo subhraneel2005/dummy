@@ -115,7 +115,7 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     return w;
   };
   const cardsOf = (w) => w.webContents.executeJavaScript("window.cards");
-  const { fakeSent, fakeStats, fakeHooks, closePageWindow, abortAct, setScreenMode, screenModeOn } = await import("../dist/companion-act.js");
+  const { fakeSent, fakeStats, fakeHooks, closePageWindow, abortAct, setScreenMode, screenModeOn, secretField } = await import("../dist/companion-act.js");
 
   // a form's submit button called "Continue": after Approve all it still gets its own card (checked in the page)
   {
@@ -167,6 +167,21 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("Return and a typed newline each get their own card", c.length === 3 && c[1].includes("Press Return") && c[2].includes("Type") && c[2].includes("⚠"), JSON.stringify(c));
     check("...and ran only after approval", fakeSent.some((m) => m.key === "Return"));
   }
+
+  // a "Send" click on the screen asks separately after Approve all, and a denied step does not run
+  {
+    fakeSent.length = 0;
+    const w = await standIn('!text.includes("Send")');
+    const raw = JSON.stringify({ say: "x", actions: [{ do: "click", x: 400, y: 300, what: "Message" }, { do: "type", text: "hi" },
+      { do: "click", x: 600, y: 700, what: "Send message" }] });
+    const r = await act("write a message", { request: async () => planVia(raw), mascot: () => w });
+    const c = await cardsOf(w);
+    check("screen: a Send click gets its own card", c.length === 2 && c[1].includes("Send") && c[1].includes("⚠"), JSON.stringify(c));
+    check("screen: denied, so it was not clicked", fakeSent.length === 2 && r.skipped.some((x) => x.includes("not approved")), JSON.stringify({ n: fakeSent.length, r }));
+  }
+  // labels that mean a secret code, in the browser's field check
+  check("secretField: code and card labels", ["Enter your security code", "One time code", "TOTP", "2FA code", "CSC", "Verification code", "OTP"]
+    .every((hint) => secretField({ type: "text", hint })) && !secretField({ type: "text", hint: "Full name" }) && !secretField({ type: "text", hint: "Pin code" }));
 
   // Sleep (abortAct) during an approved run: nothing more is done
   {

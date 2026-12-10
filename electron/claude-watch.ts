@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 export type Mood = "read" | "type" | "think" | "done" | "ask";
 const ASKS = new Set(["AskUserQuestion", "ExitPlanMode"]);
-const QUIET_ASK_MS = 12_000; // a tool call with no result this long: most likely a permission prompt waiting for you
+const QUIET_ASK_MS = 20_000; // a tool call with no result this long: most likely a permission prompt waiting for you
 const ROOT = join(homedir(), ".claude", "projects");
 const READ = new Set(["Read", "Grep", "Glob", "WebFetch", "WebSearch", "LS"]);
 const TYPE = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -34,6 +34,24 @@ export function moodOf(lines: string[]): Mood | null {
   return null;
 }
 
+// true when the newest record is Claude calling a tool whose result has not come yet. Only then can silence mean
+// "waiting for you": after a result, silence is just Claude thinking, and the log is written when a message ends.
+export function awaitsTool(lines: string[]): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let r: { type?: string; message?: { content?: unknown } };
+    try {
+      r = JSON.parse(lines[i]!);
+    } catch {
+      continue;
+    }
+    if (r.type === "user") return false;
+    if (r.type !== "assistant") continue;
+    const content = Array.isArray(r.message?.content) ? (r.message!.content as { type?: string }[]) : [];
+    return content.some((b) => b.type === "tool_use");
+  }
+  return false;
+}
+
 function tail(file: string, bytes = 65536): string[] {
   const fd = openSync(file, "r");
   try {
@@ -56,10 +74,11 @@ export function watchClaude(onMood: (m: Mood) => void): () => void {
     timers.set(file, setTimeout(() => {
       timers.delete(file);
       try {
-        const mood = moodOf(tail(file));
+        const lines = tail(file);
+        const mood = moodOf(lines);
         if (mood) onMood(mood);
         // a tool call that gets no result for a while is waiting on you (a permission prompt)
-        if (mood === "read" || mood === "type" || mood === "think") {
+        if (awaitsTool(lines)) {
           const size = statSync(file).size;
           quiet.set(file, setTimeout(() => {
             try { if (statSync(file).size === size) onMood("ask"); } catch {}
@@ -72,12 +91,16 @@ export function watchClaude(onMood: (m: Mood) => void): () => void {
     if (watchers.has(dir)) return;
     try {
       if (!statSync(dir).isDirectory()) return;
-      watchers.set(dir, watch(dir, (_e, name) => name?.endsWith(".jsonl") && changed(join(dir, name))));
+      const w = watch(dir, (_e, name) => name?.endsWith(".jsonl") && changed(join(dir, name)));
+      w.on("error", () => { w.close(); watchers.delete(dir); }); // a folder removed or unreadable: never an uncaught error
+      watchers.set(dir, w);
     } catch {}
   };
   try {
     for (const d of readdirSync(ROOT, { withFileTypes: true })) if (d.isDirectory()) watchProject(join(ROOT, d.name));
-    watchers.set(ROOT, watch(ROOT, (_e, name) => name && watchProject(join(ROOT, name)))); // new projects
+    const top = watch(ROOT, (_e, name) => name && watchProject(join(ROOT, name))); // new projects
+    top.on("error", () => top.close());
+    watchers.set(ROOT, top);
   } catch {} // no Claude Code here: nothing to watch
   return () => {
     for (const w of watchers.values()) w.close();

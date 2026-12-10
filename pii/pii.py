@@ -25,8 +25,14 @@ FORMATS = {
 
 
 def load():
+    """The details store, cleaned: only text values (a number such as a pin code becomes text); other entries and
+    blank ones are ignored, so one odd entry cannot break every question."""
     with open(STORE, encoding="utf-8") as f:
-        return json.load(f)
+        raw = json.load(f)
+    if not isinstance(raw, dict):
+        raise ValueError("details file must be a JSON object of name: value")
+    return {str(k): v if isinstance(v, str) else str(v) for k, v in raw.items()
+            if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip()}
 
 
 def get(store, key, fmt=None):
@@ -54,29 +60,52 @@ def fill(obj, store):
 
 def _patterns(key, value):
     if key.startswith("phone."):
-        yield r"(?<!\d)(?:\+?91[-\s]?)?" + r"[-\s]?".join(re.sub(r"\D", "", value)[-10:]) + r"(?!\d)"
+        digits = re.sub(r"\D", "", value)[-10:]
+        if len(digits) >= 6:  # "N/A" has no digits: an empty pattern would match between every character
+            yield r"(?<!\d)(?:\+?91[-\s]?)?" + r"[-\s]?".join(digits) + r"(?!\d)"
         return
-    if key == "dob":
+    if key == "dob" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         y, m, d = value.split("-")
         yield rf"(?<!\d){d}[-/. ]{m}[-/. ]{y}(?!\d)|{value}"
         return
     words = value.split()
-    yield r"(?<![A-Za-z0-9])" + r"[\s,.-]*".join(map(re.escape, words)) + r"(?![A-Za-z0-9])"
+    if words:
+        yield r"(?<![A-Za-z0-9])" + r"[\s,.-]*".join(map(re.escape, words)) + r"(?![A-Za-z0-9])"
 
 
 def redact(text, store):
     found = []
     for key, value in store.items():
-        if value and key not in PUBLIC and not key.startswith("file."):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)  # a pin code written as a number
+        if isinstance(value, str) and value.strip() and key not in PUBLIC and not key.startswith("file."):
             found += [(len(value), key, p) for p in _patterns(key, value)]
     for _, key, pattern in sorted(found, reverse=True):  # longest first: full name before first name
         text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
     # backstop for details that are not in the store
     # the email pattern starts only at the beginning of a word run (else a long run of letters costs quadratic time)
     for pattern in (r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+", r"(?<!\d)(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}(?!\d)",
-                    r"\b[A-Z]{5}\d{4}[A-Z]\b", r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+"):
+                    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b", r"linkedin\.com/in/[\w-]+", r"\b\d{3}-\d{2}-\d{4}\b",
+                    r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"):  # Aadhaar-like, LinkedIn, SSN, IBAN
         text = re.sub(pattern, "[removed]", text)
-    return text
+    text = re.sub(r"\b[A-Z]{5}\d{4}[A-Z]\b", "[removed]", text, flags=re.I)  # PAN, either case
+    return re.sub(r"(?<![\d])(?:\d[ -]?){12,18}\d(?![\d])", lambda m: "[removed]" if _luhn(m[0]) else m[0], text)  # card numbers
+
+
+def _luhn(digits):
+    d = [int(c) for c in re.sub(r"\D", "", digits)]
+    if not 13 <= len(d) <= 19:
+        return False
+    total = sum(x if i % 2 == 0 else (x * 2 - 9 if x * 2 > 9 else x * 2) for i, x in enumerate(reversed(d)))
+    return total % 10 == 0
+
+
+def selftest_extra():
+    s = {"name.full": "Test Person", "dob": "03-02-2001", "phone.x": "N/A", "zip": 411001, "bad": None, "blank": "  "}
+    assert redact("call N/A about 411001", s) == "call N/A about {{zip}}"  # no crash, no empty match
+    assert redact("card 4111111111111111 and 4111 1111 1111 1111", {}).count("[removed]") == 2
+    assert redact("order 1234567890123456", {}) == "order 1234567890123456"  # fails the Luhn check: left alone
+    assert "[removed]" in redact("abcde1234f", {}) and "[removed]" in redact("123-45-6789", {}) and "[removed]" in redact("GB82WEST12345698765432", {})
 
 
 def selftest():
@@ -93,6 +122,7 @@ def selftest():
             pass
     out = redact("TEST  PERSON, +91 90000-12345, T.P@Example.com, born 03-02-2001, other@x.org github.com/tp", s)
     assert out == "{{name.full}}, {{phone.primary}}, {{email.primary}}, born {{dob}}, [removed] github.com/tp", out
+    selftest_extra()
     print("selftest ok")
 
 

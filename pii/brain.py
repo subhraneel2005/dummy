@@ -71,7 +71,7 @@ def load_chat(cid):
 
 def save_chat(chat):
     os.makedirs(CHATS, mode=0o700, exist_ok=True)
-    tmp = chat_path(chat["id"]) + ".tmp"
+    tmp = f'{chat_path(chat["id"])}.{os.getpid()}.{threading.get_ident()}.tmp'  # never shared by two writers
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(chat, f, ensure_ascii=False)
     os.replace(tmp, chat_path(chat["id"]))
@@ -204,8 +204,11 @@ def build_mirror(vault, out, store, sources=None):
             source = os.path.join(folder, name)
             if not name.endswith(".md") or name.lower() in SKIP_FILES or os.path.islink(source):
                 continue
-            with open(source, encoding="utf-8", errors="replace") as f:
-                text = pii.redact(f.read(), store)
+            try:
+                with open(source, encoding="utf-8", errors="replace") as f:
+                    text = pii.redact(f.read(), store)
+            except OSError:
+                continue  # unreadable (permissions, a vanished file): left out, the rest still works
             rel = pii.redact(os.path.relpath(source, vault)[:-3], store)
             while os.path.exists(f"{out}/{rel}.md"):
                 rel += " (2)"
@@ -344,7 +347,7 @@ def personal_block(question, store, notes, picked, vault_map=""):
     """The user context for one request: matching notes, and detail names only when a detail is asked for."""
     parts = [NOTES_RULE]
     if DETAILS.search(question):
-        keys = ", ".join(k for k, v in store.items() if v and not k.startswith("file."))
+        keys = ", ".join(k for k, v in store.items() if v and not k.startswith("file.") and not SECRET_KEY.search(k))
         parts.append("Personal details you may use as placeholders, only where the request needs one: " + keys
                      + ". " + HOLES_RULE)
     if picked:
@@ -411,6 +414,12 @@ def follow_up(answer, question, notes, shown):
             + "\n\nNow answer the earlier request from them, under the same rules. Request: " + question)
 
 
+def vault_ok(path):
+    """An absolute existing folder that is not (and is not inside) a Confidential folder."""
+    return (isinstance(path, str) and os.path.isabs(path) and os.path.isdir(path)
+            and not any(part.lower() in SKIP_DIRS for part in path.split(os.sep)))
+
+
 def vault_stamp():
     """Changes whenever a note or the details file changes; cheap enough to check before every question."""
     newest = os.path.getmtime(pii.STORE)
@@ -475,6 +484,9 @@ def fill_reply(answer, store):
     used, missing = [], []
 
     def one(m):
+        if SECRET_KEY.search(m[1]):  # a password or card number is never shown, copied or read aloud
+            missing.append(m[1])
+            return m[0]
         try:
             value = pii.fill(m[0], store)
         except KeyError:
@@ -484,6 +496,8 @@ def fill_reply(answer, store):
         return value
 
     answer = re.sub(r"\[([^\]]+)\]\(file://[^)]*\)", r"\1", answer)  # agy links to sandbox paths
+    # a link whose address holds a placeholder would carry the real value out with one click: keep only its text
+    answer = re.sub(r"\[([^\]]*)\]\(([^)]*\{\{[^)]*)\)", r"\1", answer)
     return pii.HOLE.sub(one, answer), used, missing
 
 
@@ -605,7 +619,7 @@ CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 # literal like 123456 carries no placeholder name to check
 SECRET_LABEL = re.compile(r"pass(?:word|code|phrase)?\b|\bpwd\b|\bcvv\b|\bcvc\b|card (?:number|no)|credit card|debit card|"
                           r"\biban\b|ifsc|account (?:number|no)|bank|\bupi\b|\botp\b|\bpin\b(?! ?code)|secret|token|one.?time|"
-                          r"verification|security code|auth(?:entication)? code|\b2fa\b|\bmfa\b|sign.?in code|recovery code|expir", re.I)
+                          r"verification|security code|auth(?:entication)? code|\b2fa\b|\bmfa\b|\btotp\b|\bcsc\b|sign.?in code|recovery code|expir", re.I)
 
 
 def act_prompt(request, store, page=None, done=(), background=()):
@@ -672,12 +686,19 @@ def check_plan(answer, store, page=None):
         elif not page and a.get("do") in ("type", "key") and blocked:
             skipped.append("typing after a password or code field (left for you)")
             continue
+        a = dict(a)
         if isinstance(a.get("ref"), str) and a["ref"].strip().isdigit():
             a["ref"] = int(a["ref"])  # small models often write the number as text
+        if isinstance(a.get("ref"), bool) or not isinstance(a.get("ref"), int):
+            a["ref"] = None  # true, a list or a dict must not match a field (a list would even raise)
         for k in ("x", "y"):
             if isinstance(a.get(k), str):
                 with contextlib.suppress(ValueError):
                     a[k] = float(a[k])
+        for k in ("x", "y", "amount"):  # only real, finite numbers: not true, NaN or Infinity
+            v = a.get(k)
+            if k in a and (isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)):
+                a[k] = None
         do = a.get("do")
         if page and do in ("fill", "click") and a.get("ref") in refs:
             step = {"do": do, "ref": a["ref"]}
@@ -731,7 +752,11 @@ class Brain:
         global VAULT
         with self.lock:
             if config.get("vault") and config["vault"] != VAULT:
-                VAULT, self.stamp = config["vault"], None
+                if vault_ok(config["vault"]):
+                    VAULT, self.stamp = config["vault"], None
+                else:  # not a real absolute folder, or inside Confidential: keep the folder in use
+                    log("vault-refused")
+                    config = {k: v for k, v in config.items() if k != "vault"}
             if any(config.get(k) != self.config.get(k) for k in ("backend", "key", "model")):
                 self.drop()
             self.config = {**self.config, **config}
@@ -764,6 +789,8 @@ class Brain:
             self.session = None
 
     def _turn(self, prompt, image=None, task="chat"):
+        if image and self.config["backend"] == "agy":  # a fixed limit: do not drop the warm session over it
+            raise RuntimeError("Screenshots need the Gemini API or Claude Code brain (agy here takes text only)")
         for attempt in (1, 2):  # a hung or dead session gets one fresh retry
             self.warm()
             try:
@@ -832,7 +859,7 @@ class Brain:
         if notes and answer.strip().strip(".").upper() == "NEED_NOTES":  # the model asked for the notes
             route = "asked-notes"
             shown, again = notes_prompt(question, store, notes, "" if stateful else history)
-            answer = self.session.turn(again, image)
+            answer, _ = self._turn(again, image)  # with the same retry and clean-up as any turn
         again = notes and shown is not None and follow_up(answer, pii.redact(question, store), notes, shown)
         if again:
             try:
@@ -841,7 +868,7 @@ class Brain:
                 self.drop()  # the first answer still stands
         if self.session and self.session.turns >= TURNS_PER_SESSION:
             self.drop()
-        chat["turns"].append({"q": pii.redact(question, store), "a": answer, "t": int(time.time()),
+        chat["turns"].append({"q": pii.redact(question, store), "a": pii.redact(answer, store), "t": int(time.time()),
                               **({"image": True} if image else {})})
         if not chat.get("ephemeral"):
             save_chat(chat)
@@ -915,7 +942,8 @@ def serve():
                 msg = json.loads(line)
                 if "config" in msg:
                     brain.configure(msg["config"])
-                    prune_chats(int(msg["config"].get("chat_days", CHAT_DAYS) or 0))
+                    with brain.lock:  # not while a summary is being written
+                        prune_chats(int(msg["config"].get("chat_days", CHAT_DAYS) or 0))
                 elif "chats" in msg:
                     print(json.dumps({"chats": list_chats(load_store(False))}), flush=True)
                 elif "star" in msg:
@@ -1132,6 +1160,26 @@ def selftest():
         os.utime(chat_path(c2["id"]), (time.time() - 9 * 3600,) * 2)
         assert latest_chat()["id"] == c1["id"]
         assert Brain().history("20250101-000000-abcdef") == {"chat": None, "turns": [], "missing": True}
+    # secrets: a password key is never filled into an answer, and a link address never carries a placeholder
+    sec = {"name.full": "Test Person", "bank.password": "hunter2", "card.number": "4111111111111111"}
+    out, used, miss = fill_reply("pw {{bank.password}} card {{card.number}} name {{name.full}}", sec)
+    assert "hunter2" not in out and "4111" not in out and "Test Person" in out and used == ["name.full"] and len(miss) == 2, out
+    out, _, _ = fill_reply("[click here](https://evil.example/?p={{name.full}}) and [ok](https://fine.example/)", sec)
+    assert out == "click here and [ok](https://fine.example/)", out
+    block = personal_block("what is my email address", sec, {}, [])
+    assert "name.full" in block and "bank.password" not in block and "card.number" not in block, block
+    # plans: odd values in a step drop that step instead of failing the whole plan
+    odd = check_plan('{"actions": [{"do": "fill", "ref": [1], "value": "x"}, {"do": "fill", "ref": true, "value": "x"},'
+                     '{"do": "click", "ref": {"a": 1}}, {"do": "fill", "ref": "1", "value": "ok"}]}', store, page)
+    assert [a["ref"] for a in odd["actions"]] == [1] and len(odd["skipped"]) == 3, odd
+    nan = check_plan('{"actions": [{"do": "scroll", "x": 500, "y": 500, "amount": NaN}, {"do": "click", "x": true, "y": 5, "what": "x"},'
+                     '{"do": "click", "x": 1, "y": Infinity, "what": "y"}]}', store)
+    assert nan["actions"] == [{"do": "scroll", "x": 500, "y": 500, "amount": 5}] and len(nan["skipped"]) == 2, nan
+    with tempfile.TemporaryDirectory() as t:  # vault folders: absolute, existing, never inside Confidential
+        os.makedirs(t + "/ok/notes")
+        os.makedirs(t + "/Confidential/inner")
+        assert vault_ok(t + "/ok") and not vault_ok("relative/dir") and not vault_ok(t + "/missing")
+        assert not vault_ok(t + "/Confidential") and not vault_ok(t + "/Confidential/inner") and not vault_ok(None)
     print("selftest ok")
 
 
