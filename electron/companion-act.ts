@@ -239,7 +239,7 @@ function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
       try {
         resolve(readFileSync(path).toString("base64"));
       } catch (e) {
-        reject(new Error("Could not read the screenshot: " + (e as Error).message)); // never leave the caller waiting
+        reject(new Error("Could not read the screenshot.")); // never leave the caller waiting
       } finally {
         try { unlinkSync(path); } catch {}
       }

@@ -97,8 +97,18 @@ def latest_chat(max_age=6 * 3600):
 CHAT_DAYS = 30  # default; Setup changes it (0 = keep forever). Starred chats are never deleted.
 
 
+def forget_unstarred():
+    """Chat retention "when Clawd quits or sleeps": every chat that is not starred goes."""
+    with contextlib.suppress(OSError):
+        for n in os.listdir(CHATS):
+            if n.endswith(".json"):
+                chat = load_chat(n[:-5])
+                if not (chat and chat.get("starred")):
+                    os.remove(f"{CHATS}/{n}")
+
+
 def prune_chats(days=CHAT_DAYS):
-    if not days:
+    if not days or days < 0:  # 0 = never; -1 = at quit or sleep (forget_unstarred), not by age
         return
     with contextlib.suppress(OSError):
         for n in os.listdir(CHATS):
@@ -160,6 +170,8 @@ def clear(what):
     if what == "chats":
         shutil.rmtree(CHATS, ignore_errors=True)
     elif what == "cache":
+        with contextlib.suppress(OSError):
+            os.remove(USAGE)
         shutil.rmtree(MIRROR, ignore_errors=True)
         shutil.rmtree(LOGS, ignore_errors=True)
         with contextlib.suppress(OSError):
@@ -603,7 +615,7 @@ def _usage_load(now=None):
 def _usage_save(data):
     os.makedirs(CACHE, mode=0o700, exist_ok=True)
     tmp = f"{USAGE}.{os.getpid()}.{threading.get_ident()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(data, f)
     os.replace(tmp, USAGE)
 
@@ -711,6 +723,15 @@ class GeminiAPI:
         pass
 
 
+def _api_reason(detail):
+    """The short reason Google gives ("This model is currently experiencing high demand"), never the raw body."""
+    try:
+        text = json.loads(detail)["error"]["message"]
+        return re.sub(r"\s+", " ", str(text))[:160]
+    except (ValueError, KeyError, TypeError):
+        return "request failed"
+
+
 def gemini_call(key, model, parts, task="chat", timeout=None):
     """One generateContent request. The key goes only in a header, so it never shows in errors or argv."""
     import socket, urllib.error, urllib.request
@@ -725,7 +746,7 @@ def gemini_call(key, model, parts, task="chat", timeout=None):
         detail = e.read()[:4000].decode(errors="replace")
         if e.code == 429:
             usage_limit(model, detail)
-        raise GeminiError(f"Gemini API {e.code}: {detail[:200]}", e.code, detail)
+        raise GeminiError(f"Gemini API {e.code}: {_api_reason(detail)}", e.code, detail)
     except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
         raise GeminiError(f"Gemini API unreachable ({type(e).__name__})", 0)
     use = data.get("usageMetadata", {})
@@ -1162,6 +1183,8 @@ def serve():
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()
+        if brain.config.get("chat_days") == -1:
+            forget_unstarred()
 
 
 def status():
@@ -1406,7 +1429,31 @@ def selftest():
     selftest_fallback()
     selftest_usage()
     selftest_launch()
+    selftest_privacy()
     print("selftest ok")
+
+
+def selftest_privacy():
+    global USAGE, CHATS, MIRROR
+    saved = (USAGE, CHATS, MIRROR)
+    with tempfile.TemporaryDirectory() as t:
+        USAGE, CHATS, MIRROR = t + "/usage.json", t + "/chats", t + "/mirror"
+        try:
+            usage_add("m")
+            assert oct(os.stat(USAGE).st_mode & 0o777) == "0o600", oct(os.stat(USAGE).st_mode)
+            os.makedirs(CHATS)
+            for cid, starred in (("20260101-000000-aaaaaa", True), ("20260101-000000-bbbbbb", False)):
+                json.dump({"id": cid, "turns": [], "starred": starred}, open(f"{CHATS}/{cid}.json", "w"))
+            forget_unstarred()
+            assert os.listdir(CHATS) == ["20260101-000000-aaaaaa.json"], os.listdir(CHATS)  # only the starred chat is kept
+            prune_chats(-1)  # a negative setting never deletes by age
+            assert os.listdir(CHATS) == ["20260101-000000-aaaaaa.json"]
+            clear("cache")
+            assert not os.path.exists(USAGE)
+            body = json.dumps({"error": {"code": 503, "message": "This model is\n currently experiencing high demand.", "status": "UNAVAILABLE"}})
+            assert _api_reason(body) == "This model is currently experiencing high demand." and _api_reason("<html>secret</html>") == "request failed"
+        finally:
+            USAGE, CHATS, MIRROR = saved
 
 
 def selftest_launch():

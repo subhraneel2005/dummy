@@ -282,24 +282,42 @@ function scheduleWater(ms = WATER_EVERY) {
 
 let lastLook = "";
 let poll: NodeJS.Timeout | null = null;
-function followCursor() {
-  if (!win) return;
+let lastCursor = "";
+let still = 0; // checks in a row without the cursor moving
+// returns whether the cursor moved at all
+function followCursor(): boolean {
+  if (!win) return false;
   const cursor = screen.getCursorScreenPoint();
+  const moved = `${cursor.x},${cursor.y}` !== lastCursor;
+  lastCursor = `${cursor.x},${cursor.y}`;
   const b = win.getBounds();
   // in steps of 8 px, so small mouse moves send nothing; the page turns it into an eye direction
   const dx = Math.round((cursor.x - b.x) / 8) * 8, dy = Math.round((cursor.y - b.y) / 8) * 8;
   const look = `${dx},${dy}`;
   if (look !== lastLook) win.webContents.send("look", dx, dy);
   lastLook = look;
+  return moved;
 }
-// awake: 8 checks a second for the eyes; asleep: one every 2 s, only to notice you are back
+// awake and the cursor moving: 8 checks a second for the eyes; a still cursor is checked less and less often (down to
+// about once a second), which the eyes cannot show; asleep: one every 2 s, only to notice you are back
 let pollEvery = 0;
+function pollDelay() {
+  return asleep ? 2000 : still > 40 ? 800 : still > 8 ? 300 : 125;
+}
+function pollTick() {
+  poll = null;
+  if (!pollEvery) return;
+  still = followCursor() ? 0 : still + 1;
+  poll = setTimeout(pollTick, pollDelay());
+}
 function updatePolling() {
   const every = !win?.isVisible() ? 0 : asleep ? 2000 : 125;
   if (every === pollEvery) return;
-  if (poll) clearInterval(poll);
-  poll = every ? setInterval(followCursor, every) : null;
+  if (poll) clearTimeout(poll);
+  poll = null;
   pollEvery = every;
+  still = 0;
+  if (every) poll = setTimeout(pollTick, every);
 }
 
 // ---------- brain process ----------
@@ -461,7 +479,7 @@ function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
       screenshotting = false;
       if (on) win?.showInactive();
       const path = stdout.trim();
-      if (err) return resolve({ error: "Screenshot failed: " + (err.message.split("\n")[0] ?? "") });
+      if (err) return resolve({ error: "Screenshot failed." }); // the helper's own message stays out of the page
       if (!path) return resolve({ error: "Screenshot cancelled." });
       try {
         if (statSync(path).size > 15_000_000) throw new Error("image too large");
@@ -469,7 +487,7 @@ function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
         shot = readFileSync(path).toString("base64");
         resolve({ ok: true });
       } catch (e) {
-        resolve({ error: "Could not read the screenshot: " + (e as Error).message });
+        resolve({ error: "Could not read the screenshot." });
       } finally {
         try { unlinkSync(path); } catch {}
       }
@@ -898,7 +916,7 @@ function registerIpc() {
       water: r.water !== false,
       pos: settings.pos,
       activity: r.activity === "calm" || r.activity === "lively" ? r.activity : "normal",
-      chatDays: [0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
+      chatDays: [-1, 0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
       models: cleanModels(r.models),
       permission: settings.permission,
       dailyLimit: Math.max(0, Math.min(1_000_000, Math.floor(Number(r.dailyLimit)) || 0)),
