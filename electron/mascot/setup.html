@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'">
+<title>Companion setup</title>
+<link rel="stylesheet" href="setup.css">
+</head>
+<body>
+<main>
+  <h1>Companion setup</h1>
+  <p id="intro" class="muted">Choose what answers your questions and what it may use. You can change this any time from the tray icon (Settings…).</p>
+
+  <fieldset>
+    <legend>Brain</legend>
+    <label class="choice"><input type="radio" name="backend" value="agy">
+      <span><b>Antigravity CLI (agy)</b> <em id="st-agy"></em><br>
+      <small>Uses your Google sign-in in agy. About 3–7 s per answer. Runs in a sandbox that sees none of your files.</small></span></label>
+    <label class="choice"><input type="radio" name="backend" value="claude">
+      <span><b>Claude Code</b> <em id="st-claude"></em><br>
+      <small>Uses your Claude subscription. In a terminal run <code>claude setup-token</code>, then paste the token below. Runs sandboxed with no tools, no hooks and no plugins.</small></span></label>
+    <label class="choice"><input type="radio" name="backend" value="gemini-api">
+      <span><b>Gemini API key</b> <em id="st-gemini-api"></em><br>
+      <small>Fastest (about 1 s): one direct request, like dummy's own chat. Create a key at
+      <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com/apikey</a>. Check Google's terms for how free-tier requests may be used.</small></span></label>
+  </fieldset>
+
+  <fieldset id="key-box">
+    <legend id="key-label">Key</legend>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste here">
+    <small id="key-state" class="muted"></small>
+    <label id="model-row" class="row"><span>Model (optional)</span><input id="model" placeholder="default (Gemini: gemini-flash-lite-latest, Claude: haiku)"></label>
+  </fieldset>
+
+  <fieldset id="gemini-keys-box" hidden>
+    <legend>Gemini API keys</legend>
+    <div id="keys-list"></div>
+    <p id="keys-empty" class="muted" hidden>No keys added yet.</p>
+    <div class="key-add">
+      <div class="group-label">Add a key</div>
+      <div class="row">
+        <input id="new-key-name" type="text" autocomplete="off" placeholder="Key name">
+        <input id="new-key-value" type="password" autocomplete="off" spellcheck="false" placeholder="Paste API key">
+        <button id="add-key" type="button">Add</button>
+      </div>
+    </div>
+  </fieldset>
+
+  <fieldset id="model-order-box" hidden>
+    <legend>Model order</legend>
+    <small class="muted">If a model is busy or out of quota, the next one in this list answers.</small>
+    <p id="order-empty" class="muted" hidden>No order set: Clawd uses Flash-Lite, then Flash.</p>
+    <ol id="model-order-list" class="order-list"></ol>
+    <label class="row"><span>Requests per day (optional)</span><input id="dailyLimit" type="number" min="0" max="1000000" step="1" placeholder="0 = unknown"></label>
+    <small class="muted">Only for the usage dial under the chat: Google does not report your remaining quota, so Clawd counts requests on this computer and uses this figure (or the limit Google names when a request is refused). The count resets at midnight Pacific time.</small>
+    <div class="row order-add">
+      <select id="model-select" aria-label="Model to add" disabled>
+        <option value="">Load models from a key first…</option>
+      </select>
+      <span id="model-select-key" class="muted"></span>
+      <button id="add-model" type="button" disabled>Add to order</button>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Your notes</legend>
+    <label class="row"><input id="useNotes" type="checkbox"> <span><b>Use my notes to answer (personal mode)</b><br>
+      <small>On: the model gets a copy of the matching notes with your personal details replaced by placeholders, filled back in on this computer. <code>Confidential/</code> is never used. Off: general answers only, nothing from your vault is sent.</small></span></label>
+    <label class="row"><span>Vault folder</span><input id="vault"><button id="browse" type="button">Browse…</button></label>
+    <small id="vault-state" class="muted"></small>
+  </fieldset>
+
+  <fieldset>
+    <legend>Mascot</legend>
+    <label class="row"><input id="roam" type="checkbox"> <span><b>Walk, play and climb walls</b></span></label>
+    <div class="group" role="radiogroup" aria-label="Liveliness">
+      <span class="group-label">Liveliness</span>
+      <label class="opt"><input type="radio" name="activity" value="calm"> <span>Calm <small>(about once a minute)</small></span></label>
+      <label class="opt"><input type="radio" name="activity" value="normal"> <span>Normal <small>(every 6-12 s while you use the laptop)</small></span></label>
+      <label class="opt"><input type="radio" name="activity" value="lively"> <span>Lively <small>(every 3-6 s)</small></span></label>
+    </div>
+    <label class="row"><input id="reactClaude" type="checkbox"> <span><b>React to Claude Code</b> <small>(confetti when a turn finishes, waves while Claude waits for you)</small><br>
+      <small>It reads only the tool name from Claude Code's own log files on this computer; nothing is sent anywhere.</small></span></label>
+    <label class="row"><input id="water" type="checkbox"> <span><b>Drink-water reminder, hourly</b></span></label>
+    <div class="btns"><button type="button" data-action="corner">Put Clawd back in the corner</button></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Battery</legend>
+    <label><input type="checkbox" id="batterySaver"> Be calmer on battery power (less play, slower eye-following, fewer frames)</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Hands-free</legend>
+    <label><input type="checkbox" id="wake"> Listen for my name, then take a spoken request</label>
+    <label class="row"><span>Name(s) to answer to</span><input id="wakeNames" maxlength="80" placeholder="claude, clawed" autocomplete="off" spellcheck="false"></label>
+    <small id="wake-state" class="muted"></small>
+    <small class="muted">The sound is checked on this computer by a small speech model: nothing is recorded or sent while it waits,
+      and the microphone indicator stays on while this is on. After the name, wait for the ear, then speak; what you said is shown
+      for 3 seconds (Escape cancels) and then asked or done. The request itself is written down by Gemini (needs a key). Names
+      must be words the model knows; very short names mishear more. It cannot hear over loud music.</small>
+  </fieldset>
+
+  <fieldset>
+    <legend>Chats and data</legend>
+    <label class="row"><span>Delete chats not opened for</span>
+      <select id="chatDays">
+        <option value="7">7 days</option>
+        <option value="30">30 days</option>
+        <option value="90">90 days</option>
+        <option value="365">1 year</option>
+        <option value="0">Never</option>
+        <option value="-1">When Clawd quits or sleeps</option>
+      </select></label>
+    <small class="muted">Starred chats are never deleted. "When Clawd quits or sleeps" keeps nothing between sessions.</small>
+    <div class="btns">
+      <button type="button" data-action="open-chats">Open saved chats</button>
+      <button type="button" data-action="open-logs">Open logs</button>
+      <button type="button" data-action="delete-chats">Delete all saved chats…</button>
+      <button type="button" data-action="clear-cache">Clear cache…</button>
+    </div>
+    <small class="muted">Clear cache removes the redacted copy of your notes, rebuilt on the next question, and the logs. Sign-ins are kept.</small>
+    <small class="muted path">Chats: <span id="path-chats"></span></small>
+    <small class="muted path">Logs: <span id="path-logs"></span></small>
+  </fieldset>
+
+  <fieldset>
+    <legend>System</legend>
+    <label class="row"><input id="autostart" type="checkbox"> <span><b>Start at login</b></span></label>
+    <div class="btns"><button type="button" data-action="install-shortcuts">Install keyboard shortcuts in GNOME</button></div>
+    <table class="keys">
+      <tr><td><kbd>Super+Shift+C</kbd></td><td>Open / close</td></tr>
+      <tr><td><kbd>Super+Shift+V</kbd></td><td>Speak</td></tr>
+      <tr><td><kbd>Super+Shift+S</kbd></td><td>Screenshot for the next question</td></tr>
+      <tr><td><kbd>Super+Shift+X</kbd></td><td>Control screen mode</td></tr>
+    </table>
+    <div class="btns">
+      <button type="button" data-action="free-memory">Free memory now</button>
+      <button type="button" data-action="restart-brain">Restart brain</button>
+    </div>
+  </fieldset>
+
+  <div class="actions">
+    <button id="test" type="button">Test</button>
+    <button id="save" type="button" class="primary">Save</button>
+  </div>
+  <p id="result" role="status" aria-live="polite"></p>
+</main>
+<script src="setup.js"></script>
+</body>
+</html>

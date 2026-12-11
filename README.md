@@ -8,6 +8,10 @@
 
 </div>
 
+> **This fork adds Clawd, a desktop companion for Linux (GNOME):** a pixel mascot that answers from your notes only
+> when a question is about you, remembers the chat, fills forms with your approval and plays on your screen.
+> See **[COMPANION.md](COMPANION.md)** for setup, the tray menu, keyboard shortcuts and where data is kept.
+
 A local-first AI assistant for macOS, Linux & Windows — push-to-talk dictation, circle-capture screenshots, and a tool-using chat that drives a real browser (step-by-step, or a fully autonomous agent in its own window), all running on your own machine with your own API keys.
 
 </div>
