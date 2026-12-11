@@ -7,6 +7,8 @@ import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
 import { CACHE_DIR, CHATS_DIR, log as writeLog, newRid, recentEvents } from "./companion-log.js";
 import { cleanNames, listenHooks, listenInstalled, listenState, resumeListening, startListening, stopListening, usableNames } from "./companion-listen.js";
+import { effectiveActivity, onBattery } from "./companion-power.js";
+import { shrinkImage } from "./companion-image.js";
 import { describeLocal, parseLocal, runLocal } from "./companion-local.js";
 import { abortAct, act, askApproval, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
@@ -38,6 +40,7 @@ let asleep = false; // the mascot's own sleep state, reported by the page
 let stopWatch: (() => void) | null = null;
 // files from the last answer; the page only ever sends an index into this list, never a path
 let files: { path: string; icon: NativeImage }[] = [];
+let shotMime = "image/png";
 let shot: string | null = null; // the screenshot waiting to go with the next question (base64 PNG)
 let lastAnswer = "";
 let chatId: string | null = null; // the conversation the next question continues (brain.py keeps it on disk)
@@ -157,8 +160,20 @@ function sendAnchor() {
   win?.webContents.send("anchor", anchor.h, anchor.v, avail);
 }
 // what the page needs to know: how lively to be, whether control-screen mode is on
+// ---------- battery: calmer while unplugged (checked once a minute) ----------
+let unplugged = false;
+const saving = () => settings.batterySaver && unplugged;
+setInterval(() => {
+  const now = onBattery();
+  if (now === unplugged) return;
+  unplugged = now;
+  writeLog("main", "power", { battery: now, saver: settings.batterySaver });
+  sendPrefs();
+}, 60_000).unref();
+unplugged = onBattery();
+
 function sendPrefs() {
-  win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn(), permission: settings.permission,
+  win?.webContents.send("prefs", { activity: effectiveActivity(settings.activity, saving()), battery: saving(), climb: settings.roam, screen: screenModeOn(), permission: settings.permission,
     listening: listenState() === "listening" }); // the ear mark: only while the microphone is open for the name
 }
 
@@ -307,7 +322,8 @@ function followCursor(): boolean {
 // about once a second), which the eyes cannot show; asleep: one every 2 s, only to notice you are back
 let pollEvery = 0;
 function pollDelay() {
-  return asleep ? 2000 : still > 40 ? 800 : still > 8 ? 300 : 125;
+  if (asleep) return 2000;
+  return saving() ? (still > 40 ? 1500 : still > 8 ? 800 : 300) : still > 40 ? 800 : still > 8 ? 300 : 125;
 }
 function pollTick() {
   poll = null;
@@ -485,7 +501,7 @@ let appVersion = "";
 try { appVersion = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "rev-parse", "--short", "HEAD"], { timeout: 3000 }).toString().trim(); } catch {}
 let lastRid = ""; // the newest request's id, for the feedback form
 function ask(question: string): Promise<unknown> {
-  const image = shot ? { mime: "image/png", data: shot } : undefined;
+  const image = shot ? { mime: shotMime, data: shot } : undefined;
   shot = null;
   const rid = (lastRid = newRid());
   writeLog("main", "ask", { chars: question.length, image: Boolean(image), backend: settings.backend, chain: settings.models.length }, rid);
@@ -510,7 +526,9 @@ function takeScreenshot(): Promise<{ ok?: true; error?: string }> {
       try {
         if (statSync(path).size > 15_000_000) throw new Error("image too large");
         if (!origin || origin.isDestroyed() || win !== origin) return resolve({ error: "Screenshot cancelled." }); // its page is gone: nothing is attached unseen
-        shot = readFileSync(path).toString("base64");
+        const small = shrinkImage(readFileSync(path));
+        shot = small.data;
+        shotMime = small.mime;
         resolve({ ok: true });
       } catch (e) {
         resolve({ error: "Could not read the screenshot." });
@@ -1026,6 +1044,7 @@ function registerIpc() {
       activity: r.activity === "calm" || r.activity === "lively" ? r.activity : "normal",
       chatDays: [-1, 0, 7, 30, 90, 365].includes(Number(r.chatDays)) ? Number(r.chatDays) : 30,
       models: cleanModels(r.models),
+      batterySaver: r.batterySaver !== false,
       wake: wakeOk,
       wakeNames: wakeNames,
       permission: settings.permission,

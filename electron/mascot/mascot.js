@@ -30,14 +30,17 @@ Mascot.mount(art);
 // Pixel art needs few frames: 20 fps for moves, 12 for the long loops (working, thinking, talking), which
 // is what kept the CPU (and the fan) busy while Claude Code worked for minutes at a time.
 const LOOPS = ["work", "think", "talk"];
+let onBattery = false; // main process: unplugged and "calmer on battery" is on (set from the prefs below)
+function applyFps() {
+  if (!window.gsap) return;
+  const loop = LOOPS.includes(art.dataset.state);
+  const fps = onBattery ? (loop ? 8 : 12) : (loop ? 12 : 20);
+  gsap.ticker.fps(fps);
+  window.frameGap = 1000 / fps; // frames.js: request frames at this rate only
+}
 if (window.gsap) {
   gsap.ticker.fps(20);
-  new MutationObserver(() => {
-    const fps = LOOPS.includes(art.dataset.state) ? 12 : 20;
-    gsap.ticker.fps(fps);
-    window.frameGap = 1000 / fps; // frames.js: request frames at this rate only
-  })
-    .observe(art, { attributes: true, attributeFilter: ["data-state"] });
+  new MutationObserver(applyFps).observe(art, { attributes: true, attributeFilter: ["data-state"] });
   gsap.ticker.add(() => {
     if (!gsap.globalTimeline.getChildren(true, true, true).some((t) => !t.paused() && t.progress() < 1)) gsap.ticker.sleep();
   });
@@ -394,6 +397,7 @@ let prefs = { activity: "normal", climb: true, screen: false };
 const controlBtn = $("control");
 window.companion.onPrefs((p) => {
   prefs = { ...prefs, ...p };
+  if ("battery" in p && p.battery !== onBattery) { onBattery = Boolean(p.battery); applyFps(); }
   controlBtn.setAttribute("aria-pressed", String(prefs.screen));
   input.placeholder = prefs.screen ? "Tell me what to do on your screen…" : "Ask anything…";
 });

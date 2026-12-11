@@ -298,6 +298,7 @@ function collect() {
     model: $("model").value,
     models: order.map(({ keyId, model }) => ({ keyId, model })),
     dailyLimit: Number($("dailyLimit").value) || 0,
+    batterySaver: $("batterySaver").checked,
     wake: $("wake").checked,
     wakeNames: $("wakeNames").value,
     vault: $("vault").value,
@@ -346,6 +347,7 @@ async function load() {
   document.querySelector(`input[name="backend"][value="${settings.backend}"]`).checked = true;
   $("model").value = settings.model;
   $("dailyLimit").value = settings.dailyLimit ? String(settings.dailyLimit) : "";
+  $("batterySaver").checked = settings.batterySaver !== false;
   $("wake").checked = Boolean(settings.wake);
   $("wakeNames").value = settings.wakeNames ?? "claude";
   listenInstalled = Boolean(data.listen?.installed);

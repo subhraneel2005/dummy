@@ -891,6 +891,7 @@ def act_prompt(request, store, page=None, done=(), background=(), apps=()):
             + pii.redact(request, store))
 
 
+OPEN_WORDS = re.compile(r"\b(open|launch|start|run|play|use|switch to|go to|app|application|program)\b", re.I)
 _apps_seen = (0.0, [])
 
 
@@ -1078,7 +1079,8 @@ class Brain:
                 background = pick_notes(pii.redact(request + " " + (page or {}).get("title", ""), store),
                                         load_notes(MIRROR), k=2, budget=6000)
             apps_list = None if page else installed_apps_cached()  # the screen may open apps; a web page cannot
-            names = apps_mod.names_for_prompt(apps_list, 150) if apps_list else []
+            # the installed-app list (about a thousand tokens) goes with the request only when it could open something
+            names = apps_mod.names_for_prompt(apps_list, 150) if apps_list and OPEN_WORDS.search(request) else []
             answer, _ = self._turn(act_prompt(request, store, page, [str(d)[:80] for d in done or []], background, names),
                                    image, "plan")
             self.chat_of_session = None  # the plan is now in a stateful session's memory, not a chat's
@@ -1583,6 +1585,7 @@ def selftest_launch():
     assert plan([{"do": "launch", "app": "Spotify"}], page={"fields": [{"ref": 1, "role": "button", "name": "x"}]})["actions"] == []  # a web page cannot open apps
     assert plan([{"do": "launch", "app": "Spotify"}], a=None)["actions"] == []  # no app list: no launching
     assert "launch" in act_prompt("open spotify", {}, apps=["Spotify"]) and "launch" not in act_prompt("open spotify", {})
+    assert OPEN_WORDS.search("open spotify and play it") and OPEN_WORDS.search("launch the calculator") and not OPEN_WORDS.search("fill in my name and email")
 
 
 def selftest_feedback():

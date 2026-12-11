@@ -436,6 +436,35 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     }
   }
 
+  // battery mode: the power supply is read as it is, and unplugged means one step calmer
+  {
+    const { onBattery, effectiveActivity } = await import("../dist/companion-power.js");
+    const { mkdtempSync, mkdirSync, writeFileSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const mk = (parts) => {
+      const root = mkdtempSync(join(tmpdir(), "ps-"));
+      for (const [name, files] of Object.entries(parts)) { mkdirSync(join(root, name)); for (const [f, v] of Object.entries(files)) writeFileSync(join(root, name, f), v + "\n"); }
+      return root;
+    };
+    const bat = { type: "Battery", status: "Discharging" };
+    check("discharging with no mains is on battery", onBattery(mk({ BAT0: bat, AC: { type: "Mains", online: "0" } })) === true);
+    check("mains online, or a full battery, is not", onBattery(mk({ BAT0: bat, AC: { type: "Mains", online: "1" } })) === false && onBattery(mk({ BAT0: { type: "Battery", status: "Full" } })) === false);
+    check("no power supply information (a desktop) is not battery", onBattery(mk({})) === false && onBattery("/nonexistent") === false);
+    check("saving power makes it one step calmer", effectiveActivity("lively", true) === "normal" && effectiveActivity("normal", true) === "calm" && effectiveActivity("lively", false) === "lively");
+  }
+
+  // screenshots are shrunk for the model: wide captures to 1366 px JPEG, small ones left alone, and the result decodes
+  {
+    const { shrinkImage } = await import("../dist/companion-image.js");
+    const { nativeImage } = await import("electron");
+    const bmp = (w, h) => nativeImage.createFromBitmap(Buffer.alloc(w * h * 4, 180), { width: w, height: h }).toPNG();
+    const big = shrinkImage(bmp(2400, 1350));
+    const bigSize = nativeImage.createFromBuffer(Buffer.from(big.data, "base64")).getSize();
+    check("a 2400 px capture is sent as a 1366 px JPEG", big.mime === "image/jpeg" && bigSize.width === 1366 && bigSize.height === 768, JSON.stringify([big.mime, bigSize]));
+    const small = shrinkImage(bmp(800, 450));
+    check("a small capture keeps its size", nativeImage.createFromBuffer(Buffer.from(small.data, "base64")).getSize().width === 800);
+  }
+
   // local commands: exact grammar only, and the dangerous near-misses are refused (everything else goes to the model)
   {
     const { parseLocal } = await import("../dist/companion-local.js");

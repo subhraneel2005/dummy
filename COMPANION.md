@@ -170,6 +170,54 @@ Only what you use often; everything else is in **Settings…**.
   the icon stays.
 - **Settings…**: the Setup window (below). **Quit**.
 
+## Quick commands (no AI, nothing leaves the computer)
+
+Short, exact commands are done by Clawd itself with a system tool, before any model is asked: **pause / play / next /
+previous / what's playing** (any MPRIS player, e.g. Spotify, through D-Bus), **volume 30 / up / down / mute / unmute**
+(`wpctl`, never above 100%), **dark mode / light mode** (`gsettings`), **timer 10 min** and **remind me in 20 minutes to
+stretch** (a one-shot systemd user timer and a desktop notification: it fires even if Clawd is closed), **open
+https://… / open my downloads folder** (`gio open`, only web addresses and your own folders, never a program),
+**battery / disk space / am I online**, and **summarize / explain / translate / proofread my clipboard** (the copied text
+goes to the model like a question). Anything that is not exactly one of these goes to the model as before ("play some
+Diljit" is for the model, "pause" is not). In "Ask for each step" mode they get a card too. A tool that is missing here
+(for example no music player running) is reported or left to the model. The code is `electron/companion-local.ts`.
+
+## Permissions: what asks and why
+
+Each card says why it appears, and the reason is logged too. A step needs its own card when it **may submit or send**:
+- **Web page:** a submit button asks, naming the method and host ("submits a form (POST to example.com)"). A **GET search form**
+  (role=search or a search box, no password field, nothing from your details typed, not a Buy/Send/Pay label) is only
+  navigation and does not ask. A submit that appears while the plan runs still gets caught.
+- **On the screen:** **Return** asks unless there is local evidence that it searches or navigates: your own request says so
+  (search, find, play, open, go to…), the field is not a message box (message, reply, comment, email, post…), nothing
+  personal was typed, and the request does not name a chat or mail app (Slack, Discord, WhatsApp, Gmail…) or a sending verb.
+  A new line in typed text presses Return, so it asks too.
+- Opening an app asks except in Auto; "Next" and "Back" never ask in Auto. Page text and the model can only make a step
+  stricter, never skip a card.
+
+## Logs and feedback
+
+**One event log**: `~/.cache/claude-companion/logs/events.jsonl` (rotated at 2 MB, three files). One JSON line per event with a time,
+the source (`main`, `brain`, `act`), the request id (`rid`, shared by everything one request did) and small facts: timings,
+counts, model names and fallbacks, plan steps by kind, every approval card with its reason code and your decision, local
+commands, power changes. Never a question, an answer, page text, a field label or a key.
+
+**Feedback**: the *Feedback* button under the chat opens a short form (what it is about + a few words). Sending it saves
+a record in `~/.local/share/claude-companion/feedback/` **first** (mode 0600), with your note (personal details hidden),
+the last turns of the chat, the app's recent events, the settings (no keys) and the version; only then does the AI write
+up what happened (summary, component, severity, evidence, suspected cause, suggested fix) into the same record. If the
+model fails the record is kept anyway. Read them with `npm run feedback` (list) or `npm run feedback -- show ID`.
+
+## Battery and AI use
+
+- On battery power ("Be calmer on battery power" in Settings, on by default) activity drops a step, eye-following slows
+  and the animation frame rate falls (checked once a minute from `/sys/class/power_supply`; Electron's own power events do not fire on Linux).
+- Screenshots go to the model at most 1366 px wide as JPEG (about a third of the image tokens of a full-HD capture);
+  clicks are on a 0-1000 scale so their accuracy does not depend on it. The installed-app list is sent only when the
+  request could open something.
+- Real footprint at rest is about 190 MB (PSS: shared memory counted once) and about 2.5% of one core; the long-lived
+  Python brain stops after 10 idle minutes.
+
 ## Hands-free: call Clawd by a name
 
 Switch on **Listen for my name** (Settings → Hands-free, or the tray) and choose the name(s) Clawd answers to (default

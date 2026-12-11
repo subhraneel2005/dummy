@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import * as browser from "./browser/window.js";
 import { log as writeLog, newRid } from "./companion-log.js";
+import { shrinkImage } from "./companion-image.js";
 
 const scripts = join(import.meta.dirname, "..", "scripts");
 const APPROVE_WAIT = 120_000;
@@ -265,10 +266,10 @@ function startRemote(onExit?: () => void) {
   };
 }
 
-function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
+function fullScreenshot(mascot: BrowserWindow | null): Promise<{ mime: string; data: string }> {
   if (FAKE_SCREEN) {
     fakeHooks.onScreenshot?.();
-    return Promise.resolve("iVBORw0KGgo=");
+    return Promise.resolve({ mime: "image/png", data: "iVBORw0KGgo=" });
   }
   mascot?.hide(); // not in the picture
   return new Promise((resolve, reject) =>
@@ -277,7 +278,7 @@ function fullScreenshot(mascot: BrowserWindow | null): Promise<string> {
       const path = out.trim();
       if (err || !path) return reject(new Error("Screenshot failed or was refused."));
       try {
-        resolve(readFileSync(path).toString("base64"));
+        resolve(shrinkImage(readFileSync(path)));
       } catch (e) {
         reject(new Error("Could not read the screenshot.")); // never leave the caller waiting
       } finally {
@@ -450,7 +451,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         const record = done.map((d) => d.replace(/^Fill (“.*?”) with “[\s\S]*”$/, "Filled $1").split("\n")[0]!);
         plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: record, rid })) as Plan;
       } else {
-        let image: string;
+        let image: { mime: string; data: string };
         try {
           image = await fullScreenshot(ctx.mascot());
         } catch (e) {
@@ -458,10 +459,10 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           if (pass) break; // keep what earlier passes did
           return { error: (e as Error).message };
         }
-        log("screenshot", { pass, secs: secs(t), kb: Math.round(image.length * 0.75 / 1024) });
+        log("screenshot", { pass, secs: secs(t), kb: Math.round(image.data.length * 0.75 / 1024), mime: image.mime });
         if (gone()) break; // Sleep during the capture: the image is never handed to the brain
         t = Date.now();
-        plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image }, done: [...filled], rid })) as Plan;
+        plan = (await ctx.request({ act: text, image, done: [...filled], rid })) as Plan;
       }
       log("plan", { mode: onPage ? "page" : "screen", pass, secs: secs(t), steps: plan.actions?.length ?? 0, more: Boolean(plan.more), error: Boolean(plan.error) });
       if (plan.error) {
