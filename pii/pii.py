@@ -80,6 +80,10 @@ EMAIL = r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 
 
 def redact(text, store):
+    """Hide the stored details (as {{placeholders}}), whole email addresses and the backstop patterns. Every replacement of
+    the first two kinds is decided against the ORIGINAL text, then the text is rebuilt from the chosen spans, so one
+    replacement can never alter another's match. A stored value that contains a whole address (a signature
+    "Avery Quinn <avery@x.com>") or equals it wins; an address wins over a stored name that sits partly or wholly inside it."""
     found = []
     for key, value in store.items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -87,23 +91,23 @@ def redact(text, store):
         if isinstance(value, str) and value.strip() and key not in PUBLIC and not key.startswith("file."):
             found += [(len(value), key, p) for p in _patterns(key, value)]
     found.sort(reverse=True)  # longest first: full name before first name
-    # Whole email addresses are decided in the ORIGINAL text. A stored name inside an address ("alice@Example.test") must
-    # not split it, so the address is hidden from the stored-value pass; but an address that is itself a stored value, or
-    # sits inside a longer stored value ("Avery Quinn <avery@x.com>"), is left for that pass, so it keeps its placeholder.
-    owned = [m.span() for _, _, pat in found for m in re.finditer(pat, text, flags=re.I)]
-    hidden = []
-
-    def mask(m):
-        a, b = m.span()
-        if any(x <= a and b <= y for x, y in owned):
-            return m[0]
-        hidden.append(m[0])
-        return f"\x00{len(hidden) - 1}\x00"
-
-    text = re.sub(EMAIL, mask, text)
+    spans = []  # (start, end, replacement), no two overlapping
     for _, key, pattern in found:
-        text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
-    text = re.sub(r"\x00\d+\x00", "[removed]", text)
+        for m in re.finditer(pattern, text, flags=re.I):
+            a, b = m.span()
+            if a < b and all(b <= x or a >= y for x, y, _ in spans):
+                spans.append((a, b, "{{%s}}" % key))
+    for m in re.finditer(EMAIL, text):
+        a, b = m.span()
+        if any(x <= a and b <= y for x, y, _ in spans):
+            continue  # inside a stored value (or equal to one): that value's placeholder covers it
+        spans = [sp for sp in spans if sp[1] <= a or sp[0] >= b] + [(a, b, "[removed]")]  # the address wins over what is inside it
+    out, last = [], 0
+    for a, b, rep in sorted(spans):
+        out.append(text[last:a])
+        out.append(rep)
+        last = b
+    text = "".join(out) + text[last:]
     # backstop for details that are not in the store
     # whole identifiers first (an address or IBAN with digits inside is removed complete), then cards, then the shorter
     # number patterns (else a spaced card is cut and its last digits stay)
@@ -156,6 +160,11 @@ def _luhn(digits):
 def selftest_extra():
     sig = {"contact.signature": "Avery Quinn <avery@x.com>", "name.first": "Avery"}
     assert redact("from Avery Quinn <avery@x.com> and bob@y.org", sig) == "from {{contact.signature}} and [removed]", redact("from Avery Quinn <avery@x.com> and bob@y.org", sig)
+    # overlapping matches are settled in the original text: a longer stored value that eats part of an address does not
+    # leave the rest of it behind, and a number-like stored value cannot alter another address's replacement
+    assert redact("a@x.com b@y.com", {"address.line1": "1"}) == "[removed] [removed]", redact("a@x.com b@y.com", {"address.line1": "1"})
+    own = redact("Please contact Ann <ann@x.co>", {"contact.signature": "Ann <ann@x.co>", "note": "Please contact Ann <ann"})
+    assert "ann@x" not in own and "x.co" not in own, own
     s0 = {"name.first": "Example", "email.primary": "me@x.com", "dob": "2001-02-13"}
     assert redact("alice@Example.test and me@x.com", s0) == "[removed] and {{email.primary}}", redact("alice@Example.test and me@x.com", s0)
     assert redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0) == "born {{dob}} or {{dob}} or {{dob}}", redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0)

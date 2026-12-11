@@ -99,25 +99,29 @@ def load_chat(cid):
         return None
 
 
-SAVED_BY_ME = set()  # chat ids this process wrote: "forget at quit or sleep" removes only these, never a newer brain's
+SAVED_BY_ME = {}  # chat id -> file time of this process's own last write: "forget at quit or sleep" removes only a file that is still exactly that
 
 
 def forget_mine():
-    """Remove the unstarred chats this process saved (a chat a newer brain saved is not mine and stays)."""
-    with contextlib.suppress(OSError):
-        for cid in list(SAVED_BY_ME):
+    """Remove the unstarred chats this process saved and nobody has written since (a chat a newer brain saved or
+    continued is not mine and stays)."""
+    for cid, mine in list(SAVED_BY_ME.items()):
+        with contextlib.suppress(OSError):
+            if os.stat(chat_path(cid)).st_mtime_ns != mine:
+                continue
             chat = load_chat(cid)
             if chat and not chat.get("starred"):
                 os.remove(chat_path(cid))
 
 
 def save_chat(chat):
-    SAVED_BY_ME.add(chat["id"])
     os.makedirs(CHATS, mode=0o700, exist_ok=True)
     tmp = f'{chat_path(chat["id"])}.{os.getpid()}.{threading.get_ident()}.tmp'  # never shared by two writers
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(chat, f, ensure_ascii=False)
     os.replace(tmp, chat_path(chat["id"]))
+    with contextlib.suppress(OSError):
+        SAVED_BY_ME[chat["id"]] = os.stat(chat_path(chat["id"])).st_mtime_ns
 
 
 def latest_chat(max_age=6 * 3600):
@@ -1321,7 +1325,8 @@ def serve():
     finally:
         brain.drop()
         if FORGET["at_exit"]:  # the desktop said this is Sleep or Quit with "forget chats"
-            forget_mine()
+            with brain.lock:  # a summary being written finishes first, and a later one finds its chat gone
+                forget_mine()
 
 
 def status():
@@ -1596,12 +1601,15 @@ def selftest_privacy():
             # on Sleep/Quit the brain removes the unstarred chats it saved itself, even ones finished after Sleep began;
             # a chat saved by another process (a newer brain) and starred chats stay
             SAVED_BY_ME.clear()
-            mine, mine_starred = new_chat(), new_chat()
+            mine, mine_starred, rewritten = new_chat(), new_chat(), new_chat()
+            rewritten["id"] = rewritten["id"][:-6] + "bbbbb2"
             mine_starred["id"] = mine_starred["id"][:-6] + "aaaaa1"; mine_starred["starred"] = True
-            save_chat(mine); save_chat(mine_starred)
+            save_chat(mine); save_chat(mine_starred); save_chat(rewritten)
+            time.sleep(0.01)
+            os.utime(chat_path(rewritten["id"]))  # another process (a replacement brain) wrote it after me
             forget_mine()
             left = sorted(os.listdir(CHATS))
-            assert f"{mine['id']}.json" not in left and f"{mine_starred['id']}.json" in left and len(left) == 3, left
+            assert f"{mine['id']}.json" not in left and f"{mine_starred['id']}.json" in left and f"{rewritten['id']}.json" in left and len(left) == 4, left
             assert clear("cache") == [] and not os.path.exists(USAGE)
             assert clear("cache") == []  # already gone is not a failure
             shutil.rmtree(CHATS); open(CHATS, "w").write("a file where the chats folder should be")  # cannot be removed as a folder: reported
