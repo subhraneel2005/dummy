@@ -17,13 +17,14 @@ fbBtn.addEventListener("click", () => fbToggle(fbBox.hidden));
 document.getElementById("fb-cancel").addEventListener("click", () => fbToggle(false));
 fbText.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); fbToggle(false); } });
 fbSend.addEventListener("click", async () => {
+  const sent = fbText.value;
   fbSend.disabled = true;
   fbState.textContent = "Saving, then asking the AI to write it up…";
   let r;
-  try { r = await window.companion.feedback({ category: document.getElementById("fb-cat").value, text: fbText.value }); } catch { r = { error: "Could not send." }; }
+  try { r = await window.companion.feedback({ category: document.getElementById("fb-cat").value, text: sent }); } catch { r = { error: "Could not send." }; }
   fbSend.disabled = false;
   if (r?.error) { fbState.textContent = r.error; return; }
-  fbText.value = "";
+  if (fbText.value === sent) fbText.value = ""; // never wipe what was typed while it was being sent
   fbState.textContent = r.analysis ? `Saved. Noted as: ${r.analysis.summary ?? "recorded"}` : "Saved (the write-up could not be made now; your feedback and its context are kept).";
   setTimeout(() => fbToggle(false), 4000);
 });

@@ -13,7 +13,8 @@ export function onBattery(root = "/sys/class/power_supply"): boolean {
   for (const n of names) {
     const type = read(join(root, n, "type"));
     if (type === "Mains" && read(join(root, n, "online")) === "1") mains = true;
-    if (type === "Battery" && read(join(root, n, "status")) === "Discharging") discharging = true;
+    // a mouse, keyboard or headset also shows up as a "Battery" (scope Device): only the machine's own counts
+    if (type === "Battery" && read(join(root, n, "scope")) !== "Device" && read(join(root, n, "status")) === "Discharging") discharging = true;
   }
   return discharging && !mains;
 }

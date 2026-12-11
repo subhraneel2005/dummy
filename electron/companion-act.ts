@@ -191,7 +191,7 @@ export function safeSearch(info: SubmitInfo, label: string, personalTyped: boole
 
 // Enter on the screen: a search or a navigation is not a send. Local evidence only: the user's own words ask for it,
 // the field is not a message box, nothing personal was typed, and the app is not a chat app.
-const SEARCH_ASK = /\b(search|find|look ?up|google|play|open|go to|navigate|browse|show me|watch|listen)\b/i;
+const SEARCH_ASK = /\b(search|find|look ?up|google|play|go to|navigate|browse|show me|watch|listen)\b/i;
 const SEND_ASK = /\b(send|submit|post|reply|publish|pay|buy|order|book|confirm|checkout|subscribe|message|email|tweet|comment)\b/i;
 const COMPOSE = /message|reply|comment|chat|compose|email|mail|post|tweet|write|caption|description|review|bio/i;
 const SEARCHY = /search|find|look ?up|query|filter|address|url|location|omnibox|go to/i;
@@ -199,8 +199,9 @@ const CHAT_APPS = /\b(slack|discord|telegram|whatsapp|teams|messenger|signal|sky
 export function returnVerdict(request: string, fieldLabel: string | undefined, typedPersonal: boolean): "search" | "compose" | "unknown" {
   const label = fieldLabel ?? "";
   if (COMPOSE.test(label) || SEND_ASK.test(request) || CHAT_APPS.test(request) || typedPersonal) return "compose";
-  if (SEARCHY.test(label) || SEARCH_ASK.test(request)) return "search";
-  return "unknown";
+  // the user's own words must ask for a search or navigation: a field label is text the model wrote, so it can only
+  // make this stricter, never skip the card on its own
+  return SEARCH_ASK.test(request) ? "search" : "unknown";
 }
 
 // tests only: the app ids "launched" instead of started

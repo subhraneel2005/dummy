@@ -24,10 +24,13 @@ export function parseLocal(raw: string): Local | null {
   const t = raw.toLowerCase().replace(/[.!?]+$/g, "").replace(/\b(please|can you|could you|would you|hey|clawd|claude)\b/g, "").replace(/\s+/g, " ").trim();
   if (!t || t.length > 200) return null;
   let m: RegExpMatchArray | null;
-  if ((m = t.match(/^(pause|stop|play|resume|continue)( the)?( music| song| track| playback| spotify| it)?$/)))
-    return { kind: "media", op: m[1] === "pause" ? "Pause" : m[1] === "stop" ? "Stop" : "Play" };
+  // "pause" and "play" alone are clear enough; "stop", "resume", "continue" (a follow-up to the model) need a music word
+  if ((m = t.match(/^(pause|play)( the)?( music| song| track| playback| spotify)?$/)))
+    return { kind: "media", op: m[1] === "pause" ? "Pause" : "Play" };
+  if ((m = t.match(/^(stop|resume|continue)( the)? (music|song|track|playback|spotify)$/)))
+    return { kind: "media", op: m[1] === "stop" ? "Stop" : "Play" };
   if (/^(next|skip)( the)?( song| track)?$/.test(t)) return { kind: "media", op: "Next" };
-  if (/^(previous|last|go back to the previous)( song| track)?$/.test(t)) return { kind: "media", op: "Previous" };
+  if (/^(previous|go back to the previous|last)( song| track)$|^previous$/.test(t)) return { kind: "media", op: "Previous" };
   if (/^(what'?s|what is) (playing|this song)( now)?$/.test(t)) return { kind: "media", op: "Now" };
   if ((m = t.match(/^(?:set |change )?(?:the )?volume (?:to )?(\d{1,3}) ?(?:%|percent)?$/))) {
     const pct = Number(m[1]);
@@ -66,6 +69,15 @@ function timer(seconds: number, note: string): Local | null {
 const run = (cmd: string, args: string[], ms = 8000) =>
   new Promise<string>((resolve, reject) => execFile(cmd, args, { timeout: ms }, (err, out) => (err ? reject(new Error(cmd + " failed")) : resolve(String(out)))));
 
+/** Title and artist out of gdbus's printout of the Metadata property (a string with an apostrophe is printed in double quotes). */
+export function trackOf(meta: string): { title: string | undefined; artist: string | undefined } {
+  const q = (key: string, list: boolean) => {
+    const m = meta.match(new RegExp(`'${key}': <${list ? "\\[" : ""}(?:'([^']{1,120})'|"([^"]{1,120})")`));
+    return m?.[1] ?? m?.[2];
+  };
+  return { title: q("xesam:title", false), artist: q("xesam:artist", true) };
+}
+
 const MPRIS = "org.mpris.MediaPlayer2";
 async function players(): Promise<string[]> {
   const out = await run("gdbus", ["call", "--session", "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"]);
@@ -87,7 +99,7 @@ export async function runLocal(a: Local, opts: { clipboard?: () => string | Prom
       const name = target.slice(MPRIS.length + 1);
       if (a.op === "Now") {
         const meta = await prop(target, "Metadata").catch(() => "");
-        const title = meta.match(/'xesam:title': <'([^']{1,120})'>/)?.[1], artist = meta.match(/'xesam:artist': <\['([^']{1,80})'/)?.[1];
+        const { title, artist } = trackOf(meta);
         return { say: title ? `${title}${artist ? " by " + artist : ""} (${name}).` : `${name} is open but nothing is playing.` };
       }
       await run("gdbus", ["call", "--session", "--dest", target, "--object-path", "/org/mpris/MediaPlayer2", "--method", `${MPRIS}.Player.${a.op}`]);

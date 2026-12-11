@@ -450,6 +450,7 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     check("discharging with no mains is on battery", onBattery(mk({ BAT0: bat, AC: { type: "Mains", online: "0" } })) === true);
     check("mains online, or a full battery, is not", onBattery(mk({ BAT0: bat, AC: { type: "Mains", online: "1" } })) === false && onBattery(mk({ BAT0: { type: "Battery", status: "Full" } })) === false);
     check("no power supply information (a desktop) is not battery", onBattery(mk({})) === false && onBattery("/nonexistent") === false);
+    check("a wireless mouse's battery (scope Device) does not make a desktop look unplugged", onBattery(mk({ hidpp_battery_0: { type: "Battery", status: "Discharging", scope: "Device" } })) === false && onBattery(mk({ BAT0: { type: "Battery", status: "Discharging", scope: "System" } })) === true);
     check("saving power makes it one step calmer", effectiveActivity("lively", true) === "normal" && effectiveActivity("normal", true) === "calm" && effectiveActivity("lively", false) === "lively");
   }
 
@@ -468,13 +469,16 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   // local commands: exact grammar only, and the dangerous near-misses are refused (everything else goes to the model)
   {
     const { parseLocal } = await import("../dist/companion-local.js");
-    const yes = [["Pause the music please", "media"], ["next song", "media"], ["volume 30", "volume"], ["set the volume to 100%", "volume"], ["mute", "volume"], ["turn it down", "volume"],
+    const yes = [["Pause the music please", "media"], ["stop the music", "media"], ["resume the song", "media"], ["play", "media"], ["next song", "media"], ["volume 30", "volume"], ["set the volume to 100%", "volume"], ["mute", "volume"], ["turn it down", "volume"],
       ["dark mode", "theme"], ["switch to light theme", "theme"], ["timer 10 min", "timer"], ["remind me in 20 minutes to stretch", "timer"], ["open https://example.com/a?b=1", "open"],
       ["open my downloads folder", "open"], ["battery", "status"], ["how much disk space do i have", "status"], ["am i online", "status"], ["summarize my clipboard", "clipboard"], ["what's playing", "media"]];
     for (const [t, kind] of yes) check(`local: "${t}" is ${kind}`, parseLocal(t)?.kind === kind, JSON.stringify(parseLocal(t)));
-    const no = ["volume 500", "timer 0 seconds", "timer 3 days", "remind me in 2 days to x", "open file:///etc/passwd", "open javascript:alert(1)", "open ~/.ssh", "open my downloads folder and delete everything",
+    const no = ["continue", "resume", "stop", "last", "volume 500", "timer 0 seconds", "timer 3 days", "remind me in 2 days to x", "open file:///etc/passwd", "open javascript:alert(1)", "open ~/.ssh", "open my downloads folder and delete everything",
       "play some diljit dosanjh", "pause the build", "set volume to loud", "open /usr/bin/xterm", "dark mode settings for my website", "what is the volume of a sphere", "reminder"];
     for (const t of no) check(`local: "${t}" is left to the model`, parseLocal(t) === null, JSON.stringify(parseLocal(t)));
+    const { trackOf } = await import("../dist/companion-local.js");
+    const t1 = trackOf(`(<{'mpris:trackid': <'/x'>, 'xesam:artist': <['Queen']>, 'xesam:title': <"Don't Stop Me Now">}>,)`), t2 = trackOf(`{'xesam:artist': <['Diljit Dosanjh']>, 'xesam:title': <'Lover'>}`);
+    check("what's playing reads titles with an apostrophe and plain ones", t1.title === "Don't Stop Me Now" && t1.artist === "Queen" && t2.title === "Lover" && t2.artist === "Diljit Dosanjh", JSON.stringify([t1, t2]));
     const rem = parseLocal("remind me in 5 minutes to call $(rm -rf ~) now");
     check("a reminder's text loses $ and backticks (and is only ever an argument, never a shell command)", rem?.kind === "timer" && !/[$`]/.test(rem.note) && rem.seconds === 300, JSON.stringify(rem));
   }
@@ -483,7 +487,7 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
   {
     const { returnVerdict, safeSearch, setPermission } = await import("../dist/companion-act.js");
     const rv = [
-      ["search for lofi on youtube", "Search", false, "search"], ["play diljit dosanjh", "Full name", false, "search"], ["open the downloads page", "Address bar", false, "search"],
+      ["search for lofi on youtube", "Search", false, "search"], ["play diljit dosanjh", "Full name", false, "search"], ["open the downloads page", "Address bar", false, "unknown"], ["do it", "Search", false, "unknown"], ["open the sign-up page", "Search", false, "unknown"],
       ["reply hi to sam", "Search", false, "compose"], ["search the chat", "Message", false, "compose"], ["search for cats on slack", "Search", false, "compose"],
       ["search for my email", "Search", true, "compose"], ["do it", "Full name", false, "unknown"],
     ];

@@ -46,6 +46,7 @@ COOLDOWN = 180        # a model that just said "overloaded" or "quota" is skippe
 RETRYABLE = {0, 204, 404, 408, 429, 500, 502, 503, 504}  # next model: overloaded, quota, retired, timeout, blocked/empty answer
 
 
+FORGET = {"at_exit": False}  # set by the desktop on Sleep/Quit when chats are kept "until quit or sleep"
 _rid = threading.local()
 
 
@@ -98,7 +99,20 @@ def load_chat(cid):
         return None
 
 
+SAVED_BY_ME = set()  # chat ids this process wrote: "forget at quit or sleep" removes only these, never a newer brain's
+
+
+def forget_mine():
+    """Remove the unstarred chats this process saved (a chat a newer brain saved is not mine and stays)."""
+    with contextlib.suppress(OSError):
+        for cid in list(SAVED_BY_ME):
+            chat = load_chat(cid)
+            if chat and not chat.get("starred"):
+                os.remove(chat_path(cid))
+
+
 def save_chat(chat):
+    SAVED_BY_ME.add(chat["id"])
     os.makedirs(CHATS, mode=0o700, exist_ok=True)
     tmp = f'{chat_path(chat["id"])}.{os.getpid()}.{threading.get_ident()}.tmp'  # never shared by two writers
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
@@ -774,12 +788,15 @@ def gemini_call(key, model, parts, task="chat", timeout=None):
     def work():  # in its own thread, so the whole request (connect, wait, body) can be held to one deadline
         try:
             with urllib.request.urlopen(req, timeout=limit) as r:
+                out["resp"] = r  # the caller closes it at the deadline: a read that keeps trickling then fails at once
                 out["body"] = r.read()
         except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
+            out["http"] = (e.code, "")  # the status first: if the body stalls, it is still known and the chain moves on
+            out["resp"] = e
             try:
                 out["http"] = (e.code, e.read(4000).decode(errors="replace"))
             except (OSError, ValueError, TimeoutError, urllib.error.URLError):
-                out["http"] = (e.code, "")  # the body stalled: the status is still known, so the chain can move on
+                pass
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
             out["err"] = type(e).__name__
 
@@ -787,6 +804,10 @@ def gemini_call(key, model, parts, task="chat", timeout=None):
     worker.start()
     worker.join(limit)  # a thread that is still waiting ends by itself at its own socket timeout
     if worker.is_alive():
+        with contextlib.suppress(Exception):
+            out["resp"].close()  # ends a body that is still arriving
+        if "http" in out:  # headers came with an error status: that, not "no answer", is what happened
+            raise GeminiError(f"Gemini API {out['http'][0]}: {_api_reason(out['http'][1])}", out["http"][0], out["http"][1])
         raise GeminiError("Gemini API unreachable (deadline)", 0)
     if "http" in out:
         code, detail = out["http"]
@@ -1130,14 +1151,21 @@ class Brain:
                   f"Category chosen by the user: {category}\nFeedback: {rec['text']}\n\nConversation:\n{convo or '(none)'}\n\n"
                   "Events:\n" + "\n".join(f"{i}: {ln}" for i, ln in enumerate(lines.split("\n")) if ln))
         try:
-            with self.lock:
-                answer, _ = self._turn(prompt, None, "feedback")
-                self.chat_of_session = None
+            gkey = self.config.get("gemini_key") or (self.config.get("key") if self.config.get("backend") == "gemini-api" else "")
+            chain = self.config.get("chain") or default_chain(gkey)
+            if chain:  # a Gemini key: its own stateless call, so the write-up never touches the chat session of agy or Claude
+                answer, _ = gemini_chain(chain, [{"text": prompt}], "feedback")
+            else:
+                with self.lock:
+                    self.drop()  # a fresh session: not the one that remembers another chat (and it forgets this one after)
+                    answer, _ = self._turn(prompt, None, "feedback")
+                    self.drop()
+                    self.chat_of_session = None
             start, end = answer.find("{"), answer.rfind("}")
             a = json.loads(answer[start:end + 1])
             rec["analysis"] = {k: a.get(k) for k in ("summary", "component", "severity", "what_happened", "evidence", "suspected_cause", "suggested_fix")}
             save()
-        except (RuntimeError, ValueError, OSError) as e:
+        except (RuntimeError, ValueError, OSError, queue.Empty) as e:
             log("feedback-analysis-failed", error=type(e).__name__)  # the raw record is already on disk
         return {"id": rec["id"], "saved": True, "analysis": rec["analysis"]}
 
@@ -1254,7 +1282,9 @@ def serve():
             try:
                 msg = json.loads(line)
                 set_rid(msg.get("rid") if isinstance(msg, dict) else None)
-                if "config" in msg:
+                if msg.get("forget_at_exit") is True:
+                    FORGET["at_exit"] = True
+                elif "config" in msg:
                     brain.configure(msg["config"])
                     with brain.lock:  # not while a summary is being written
                         prune_chats(int(msg["config"].get("chat_days", CHAT_DAYS) or 0))
@@ -1290,6 +1320,8 @@ def serve():
                     print(json.dumps({"error": f"{type(e).__name__}: {e}"}), flush=True)
     finally:
         brain.drop()
+        if FORGET["at_exit"]:  # the desktop said this is Sleep or Quit with "forget chats"
+            forget_mine()
 
 
 def status():
@@ -1559,8 +1591,17 @@ def selftest_privacy():
             os.makedirs(CHATS)
             for cid, starred in (("20260101-000000-aaaaaa", True), ("20260101-000000-bbbbbb", False)):
                 json.dump({"id": cid, "turns": [], "starred": starred}, open(f"{CHATS}/{cid}.json", "w"))
-            prune_chats(-1)  # "when Clawd quits or sleeps" is the desktop's job: the brain never deletes by age for it
+            prune_chats(-1)  # "when Clawd quits or sleeps" is not about age: nothing is deleted by it
             assert len(os.listdir(CHATS)) == 2
+            # on Sleep/Quit the brain removes the unstarred chats it saved itself, even ones finished after Sleep began;
+            # a chat saved by another process (a newer brain) and starred chats stay
+            SAVED_BY_ME.clear()
+            mine, mine_starred = new_chat(), new_chat()
+            mine_starred["id"] = mine_starred["id"][:-6] + "aaaaa1"; mine_starred["starred"] = True
+            save_chat(mine); save_chat(mine_starred)
+            forget_mine()
+            left = sorted(os.listdir(CHATS))
+            assert f"{mine['id']}.json" not in left and f"{mine_starred['id']}.json" in left and len(left) == 3, left
             assert clear("cache") == [] and not os.path.exists(USAGE)
             assert clear("cache") == []  # already gone is not a failure
             shutil.rmtree(CHATS); open(CHATS, "w").write("a file where the chats folder should be")  # cannot be removed as a folder: reported
@@ -1595,7 +1636,8 @@ def selftest_feedback():
     with tempfile.TemporaryDirectory() as t:
         FEEDBACK = t + "/fb"
         try:
-            b = Brain()
+            b = Brain()  # no Gemini key configured: the write-up goes through the brain's own session (stubbed here)
+            b.session = type("S", (), {"close": lambda self: None})()
             b._turn = lambda prompt, image=None, task="chat": ('{"summary": "asked too often", "component": "permissions", "severity": "medium", "evidence": [0], "x": 1}', 1)
             p = {"category": "permission", "text": "it asked 3 times about 9000012345", "rid": "r1", "events": [{"ev": "card", "code": "return-unknown"}],
                  "settings": {"backend": "gemini-api", "apikey": "SECRET", "permission": "auto"}, "version": "abc"}
@@ -1639,6 +1681,18 @@ def selftest_http():
     for reply in ({"candidates": []}, {}, {"candidates": [{}]}):
         e = run(lambda *a, **k: Body(json.dumps(reply).encode()))
         assert isinstance(e, GeminiError) and e.status == 204, (reply, e)  # no candidates = no text, not an IndexError
+    class Slow(urllib.error.HTTPError):  # a 401 whose body never arrives: the status must still reach the chain
+        def read(self, n=-1): time.sleep(3); return b""
+    def raise_401(*a, **k): raise Slow("u", 401, "x", {}, None)
+    urllib.request.urlopen = raise_401
+    t0 = time.monotonic()
+    try:
+        gemini_call("K", "m", [{"text": "x"}], timeout=1)
+        raise AssertionError("must fail")
+    except GeminiError as e:
+        assert e.status == 401 and time.monotonic() - t0 < 2.5, (e.status, time.monotonic() - t0)
+    finally:
+        urllib.request.urlopen = real
     ok = run(lambda *a, **k: Body(json.dumps({"candidates": [{"content": {"parts": [{"text": " hi "}]}}]}).encode()))
     assert ok == "hi", ok
     USAGE = real_usage

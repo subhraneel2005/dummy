@@ -15,7 +15,7 @@ def main(argv):
             except (OSError, ValueError):
                 continue
             a = r.get("analysis") or {}
-            print(f"{r['id']}  {r.get('category', '?'):10} {a.get('severity', '-'):6} {a.get('component', '-'):16} {a.get('summary') or r.get('text', '')[:70]}")
+            print(f"{r['id']}  {str(r.get('category') or '?'):10} {str(a.get('severity') or '-'):6} {str(a.get('component') or '-'):16} {a.get('summary') or r.get('text', '')[:70]}")
     elif cmd == "show" and len(argv) > 1 and argv[1].replace("-", "").isalnum():
         print(json.dumps(json.load(open(f"{DIR}/{argv[1]}.json")), indent=1))
     else:

@@ -80,18 +80,30 @@ EMAIL = r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
 
 
 def redact(text, store):
-    # a whole address is decided first, in the original text: a stored name inside it ("alice@Example.test") must not
-    # split it. An exact stored email stays for the placeholder below, so it can still be filled in locally.
-    mine = {v.strip().lower() for k, v in store.items() if k.startswith("email") and isinstance(v, str)}
-    text = re.sub(EMAIL, lambda m: m[0] if m[0].lower() in mine else "[removed]", text)
     found = []
     for key, value in store.items():
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             value = str(value)  # a pin code written as a number
         if isinstance(value, str) and value.strip() and key not in PUBLIC and not key.startswith("file."):
             found += [(len(value), key, p) for p in _patterns(key, value)]
-    for _, key, pattern in sorted(found, reverse=True):  # longest first: full name before first name
+    found.sort(reverse=True)  # longest first: full name before first name
+    # Whole email addresses are decided in the ORIGINAL text. A stored name inside an address ("alice@Example.test") must
+    # not split it, so the address is hidden from the stored-value pass; but an address that is itself a stored value, or
+    # sits inside a longer stored value ("Avery Quinn <avery@x.com>"), is left for that pass, so it keeps its placeholder.
+    owned = [m.span() for _, _, pat in found for m in re.finditer(pat, text, flags=re.I)]
+    hidden = []
+
+    def mask(m):
+        a, b = m.span()
+        if any(x <= a and b <= y for x, y in owned):
+            return m[0]
+        hidden.append(m[0])
+        return f"\x00{len(hidden) - 1}\x00"
+
+    text = re.sub(EMAIL, mask, text)
+    for _, key, pattern in found:
         text = re.sub(pattern, "{{%s}}" % key, text, flags=re.I)
+    text = re.sub(r"\x00\d+\x00", "[removed]", text)
     # backstop for details that are not in the store
     # whole identifiers first (an address or IBAN with digits inside is removed complete), then cards, then the shorter
     # number patterns (else a spaced card is cut and its last digits stay)
@@ -142,6 +154,8 @@ def _luhn(digits):
 
 
 def selftest_extra():
+    sig = {"contact.signature": "Avery Quinn <avery@x.com>", "name.first": "Avery"}
+    assert redact("from Avery Quinn <avery@x.com> and bob@y.org", sig) == "from {{contact.signature}} and [removed]", redact("from Avery Quinn <avery@x.com> and bob@y.org", sig)
     s0 = {"name.first": "Example", "email.primary": "me@x.com", "dob": "2001-02-13"}
     assert redact("alice@Example.test and me@x.com", s0) == "[removed] and {{email.primary}}", redact("alice@Example.test and me@x.com", s0)
     assert redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0) == "born {{dob}} or {{dob}} or {{dob}}", redact("born 02/13/2001 or 13/02/2001 or 2001-02-13", s0)

@@ -653,6 +653,7 @@ function setOn(next: boolean) {
     win?.destroy();
     if (speaker) speak("");
     const old = brainProc, cutoff = Date.now();
+    if (settings.chatDays === -1) send({ forget_at_exit: true }); // the brain removes the chats it saved, even an answer that finishes in its last seconds
     stopBrain();
     if (old && old.exitCode === null) old.once("exit", () => forgetChats(cutoff)); // after it can no longer write
     else forgetChats(cutoff);
@@ -697,13 +698,18 @@ async function clearData(what: "chats" | "cache"): Promise<{ ok?: true; message?
   const noun = what === "chats" ? "chats" : "cache";
   if (r !== 1) return { ok: true, message: what === "chats" ? "Nothing deleted." : "Nothing cleared." };
   const res = (await request({ clear: what })) as { failed?: string[]; error?: string };
-  if (res.error || res.failed?.length) return { error: `Could not ${what === "chats" ? "delete" : "clear"} the ${noun}${res.failed?.length ? " (" + res.failed.join(", ") + ")" : ""}: ${res.error ?? "check the folder's permissions"}.` };
-  if (what === "chats") {
+  // after a deletion that may have removed some chat files, the selected chat must not outlive them (also when it failed half-way)
+  const resetChat = () => {
     chatGen++; // a reply still on its way can no longer bring the deleted chat back
     chatId = null;
     if (busy) resetAfterAnswer = true; // the page cannot take a new chat while it waits: it gets it when the answer is in
     else win?.webContents.send("new-chat");
+  };
+  if (res.error || res.failed?.length) {
+    if (what === "chats") resetChat();
+    return { error: `Could not ${what === "chats" ? "delete" : "clear"} the ${noun}${res.failed?.length ? " (" + res.failed.join(", ") + ")" : ""}: ${res.error ?? "check the folder's permissions"}.` };
   }
+  if (what === "chats") resetChat();
   return { ok: true, message: what === "chats" ? "All saved chats deleted." : "Cache cleared." };
 }
 
@@ -796,35 +802,42 @@ function registerIpc() {
     const f = typeof i === "number" ? files[i] : undefined;
     if (f) shell.openPath(f.path);
   });
+  // one question to the model, tracking the chat it belongs to (used by a typed question and by a local "summarize the clipboard")
+  const askTracked = async (asked: string) => {
+    const hadShot = Boolean(shot);
+    const gen = ++chatGen; // any older chat-history reply still on its way is now stale
+    const reply = (await ask(asked)) as { files?: { name: string; path: string }[]; error?: string; answer?: string; chat?: string };
+    files = [];
+    const vault = vaultReal();
+    for (const f of reply.files ?? []) {
+      // brain.py checked these; check again here, since this side hands them to the desktop
+      try {
+        const real = realpathSync(f.path);
+        if (!real.startsWith(vault + sep) || /(^|\/)confidential(\/|$)/i.test(real.slice(vault.length))) continue;
+        files.push({ path: real, icon: await app.getFileIcon(real, { size: "normal" }) });
+      } catch {} // moved or deleted since the answer: no icon for it
+    }
+    lastAnswer = reply.answer ?? "";
+    if (gen === chatGen) chatId = reply.chat ?? chatId; // not if the user chose another chat meanwhile
+    return { ...reply, files: files.map((f) => f.path.split(sep).pop()), shotUsed: hadShot };
+  };
+  // busy is held from the first moment (a local command may wait for its approval card) and released in every case
+  const release = () => {
+    busy = false;
+    buildMenu();
+    if (resetAfterAnswer) { resetAfterAnswer = false; win?.webContents.send("new-chat"); } // a Delete All that came meanwhile
+  };
   handleMascot("companion:ask", async (_event, question: unknown) => {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still thinking about the last one.", shotUsed: false }; // the screenshot stays pending
-    const local = await tryLocal(question);
-    if (local && !local.ai) { lastAnswer = local.say; return { answer: local.say, filled: [], files: [], shotUsed: false }; }
-    const asked = local?.ai ?? question; // "summarize my clipboard": the copied text goes to the model as the request
     busy = true;
     buildMenu();
-    const hadShot = Boolean(shot);
-    const gen = ++chatGen; // any older chat-history reply still on its way is now stale
     try {
-      const reply = (await ask(asked)) as { files?: { name: string; path: string }[] };
-      files = [];
-      const vault = vaultReal();
-      for (const f of reply.files ?? []) {
-        // brain.py checked these; check again here, since this side hands them to the desktop
-        try {
-          const real = realpathSync(f.path);
-          if (!real.startsWith(vault + sep) || /(^|\/)confidential(\/|$)/i.test(real.slice(vault.length))) continue;
-          files.push({ path: real, icon: await app.getFileIcon(real, { size: "normal" }) });
-        } catch {} // moved or deleted since the answer: no icon for it
-      }
-      lastAnswer = (reply as { answer?: string }).answer ?? "";
-      if (gen === chatGen) chatId = (reply as { chat?: string }).chat ?? chatId; // not if the user chose another chat meanwhile
-      return { ...reply, files: files.map((f) => f.path.split(sep).pop()), shotUsed: hadShot };
+      const local = await tryLocal(question);
+      if (local && !local.ai) { lastAnswer = local.say; return { answer: local.say, filled: [], files: [], shotUsed: false }; }
+      return await askTracked(local?.ai ?? question); // "summarize my clipboard": the copied text goes to the model as the request
     } finally {
-      busy = false;
-      buildMenu();
-      if (resetAfterAnswer) { resetAfterAnswer = false; win?.webContents.send("new-chat"); }
+      release();
     }
   });
 
@@ -833,19 +846,20 @@ function registerIpc() {
   handleMascot("companion:act", async (_event, text: unknown) => {
     if (typeof text !== "string" || !text.trim() || text.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still busy with the last one." };
-    const local = await tryLocal(text);
-    if (local && !local.ai) return { say: local.say, done: [local.desc], skipped: [] };
     busy = true;
     buildMenu();
     try {
-      if (local?.ai) { const r = (await ask(local.ai)) as { answer?: string }; return { say: r.answer ?? "", done: [], skipped: [] }; }
+      const local = await tryLocal(text);
+      if (local && !local.ai) return { say: local.say, done: [local.desc], skipped: [] };
+      if (local?.ai) {
+        const r = await askTracked(local.ai);
+        return r.error ? { error: r.error } : { say: r.answer ?? "", done: [], skipped: [] };
+      }
       return await act(text, { request, mascot: () => win });
     } catch (e) {
       return { error: (e as Error).message };
     } finally {
-      busy = false;
-      buildMenu();
-      if (resetAfterAnswer) { resetAfterAnswer = false; win?.webContents.send("new-chat"); } // a Delete All that came meanwhile
+      release();
     }
   });
 
@@ -1091,6 +1105,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => {}); // the tray keeps the app alive
   app.on("before-quit", () => (quitting = true));
   app.on("will-quit", () => {
+    if (settings.chatDays === -1) send({ forget_at_exit: true });
     forgetChats();
     stopListening();
     abortAct();
