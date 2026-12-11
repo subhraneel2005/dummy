@@ -10,7 +10,11 @@ const check = (name, ok, extra = "") => { console.log(ok ? "  ok  " : "  FAIL", 
 const log = [];
 ipcMain.on("companion:listen-resume", () => log.push(["resume", Date.now()]));
 ipcMain.handle("companion:transcribe", () => (log.push(["transcribe", Date.now()]), { text: "what time is it" }));
-ipcMain.handle("companion:ask", (_e, q) => (log.push(["ask", Date.now(), q]), { answer: "Noon.", filled: [], files: [] }));
+let finishAnswer = () => {};
+ipcMain.handle("companion:ask", (_e, q) => new Promise((resolve) => { // the answer stays pending until the test lets it finish
+  log.push(["ask", Date.now(), q]);
+  finishAnswer = () => resolve({ answer: "Noon.", filled: [], files: [] });
+}));
 for (const c of ["companion:history", "companion:chats", "companion:usage"]) ipcMain.handle(c, () => ({ turns: [], chats: [] }));
 app.whenReady().then(async () => {
   const w = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
@@ -26,8 +30,11 @@ app.whenReady().then(async () => {
   await wait("ask", 6000);
   const ask = log.find((l) => l[0] === "ask");
   check("then it is asked, after about 3 s", Boolean(ask) && ask[2] === "what time is it" && ask[1] - tr[1] >= 2800, JSON.stringify(log));
+  await new Promise((r) => setTimeout(r, 1500));
+  check("the listener stays paused while the answer is pending", !log.some((l) => l[0] === "resume"), JSON.stringify(log));
+  finishAnswer();
   await wait("resume", 6000);
-  check("the listener is told to resume when the answer is done", log.some((l) => l[0] === "resume"), JSON.stringify(log));
+  check("...and is told to resume once the answer is done", log.some((l) => l[0] === "resume"), JSON.stringify(log));
   console.log(failures.length ? `${failures.length} FAILED` : "all ok");
   app.exit(failures.length ? 1 : 0);
 });

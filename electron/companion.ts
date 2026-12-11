@@ -157,7 +157,7 @@ function sendAnchor() {
 // what the page needs to know: how lively to be, whether control-screen mode is on
 function sendPrefs() {
   win?.webContents.send("prefs", { activity: settings.activity, climb: settings.roam, screen: screenModeOn(), permission: settings.permission,
-    listening: listenState() === "listening" || listenState() === "paused" }); // the ear mark: the microphone is open for the name
+    listening: listenState() === "listening" }); // the ear mark: only while the microphone is open for the name
 }
 
 function fit(width: number, height: number, open: boolean, form: boolean) {
@@ -800,6 +800,7 @@ function registerIpc() {
     } finally {
       busy = false;
       buildMenu();
+      if (resetAfterAnswer) { resetAfterAnswer = false; win?.webContents.send("new-chat"); } // a Delete All that came meanwhile
     }
   });
 

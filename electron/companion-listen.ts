@@ -64,10 +64,12 @@ function spawnListener() {
   proc = child;
   child.stdin.on("error", () => {});
   child.on("error", () => { // python3 could not start: "exit" never comes
-    if (proc === child) proc = null;
+    if (proc !== child) return;
+    proc = null;
     set("error");
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
+    if (proc !== child) return; // a listener that was stopped (or replaced) says nothing more
     try {
       const m = JSON.parse(line) as { ready?: boolean; wake?: string; error?: string };
       if (m.ready) { tries = 0; set("listening"); }

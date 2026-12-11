@@ -394,7 +394,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         nodeOf = new Map(fields.map((f) => [f.ref, browser.refNode(f.ref)])); // the nodes the plan will be about
         t = Date.now();
         // what was done, by label and action only: a filled value never goes back to the model
-        const record = done.map((d) => d.split("\n")[0]!.replace(/^Fill (“.*?”) with “[\s\S]*”$/, "Filled $1"));
+        const record = done.map((d) => d.replace(/^Fill (“.*?”) with “[\s\S]*”$/, "Filled $1").split("\n")[0]!);
         plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: record })) as Plan;
       } else {
         let image: string;

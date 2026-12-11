@@ -171,7 +171,8 @@ def clear(what):
     if what == "chats":
         rm(CHATS, True)
     elif what == "cache":
-        rm(USAGE)
+        with _usage_lock:  # not between a counter's read and its write: the old counts would come back
+            rm(USAGE)
         rm(MIRROR, True)
         rm(LOGS, True)
         rm(TIMINGS)
@@ -744,28 +745,37 @@ def gemini_call(key, model, parts, task="chat", timeout=None):
     body = json.dumps({"contents": [{"role": "user", "parts": parts}]}).encode()
     req = urllib.request.Request(url, body, {"Content-Type": "application/json", "x-goog-api-key": key})
     started = time.monotonic()
-    deadline = started + (timeout or TURN_TIMEOUT)
-    try:
-        with urllib.request.urlopen(req, timeout=timeout or TURN_TIMEOUT) as r:
-            chunks = []
-            while True:  # the body is read in pieces so the whole request, not each wait, is held to the deadline
-                if time.monotonic() > deadline:
-                    raise TimeoutError("deadline")
-                piece = r.read(65536)
-                if not piece:
-                    break
-                chunks.append(piece)
-            data = json.loads(b"".join(chunks))
-    except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
+    limit = timeout or TURN_TIMEOUT
+    out = {}
+
+    def work():  # in its own thread, so the whole request (connect, wait, body) can be held to one deadline
         try:
-            detail = e.read(4000).decode(errors="replace")
-        except (OSError, ValueError, TimeoutError, urllib.error.URLError):
-            detail = ""  # the body stalled: the status is still known, so the chain can move on
-        if e.code == 429:
+            with urllib.request.urlopen(req, timeout=limit) as r:
+                out["body"] = r.read()
+        except urllib.error.HTTPError as e:  # the key never appears in the message: it was only in a header
+            try:
+                out["http"] = (e.code, e.read(4000).decode(errors="replace"))
+            except (OSError, ValueError, TimeoutError, urllib.error.URLError):
+                out["http"] = (e.code, "")  # the body stalled: the status is still known, so the chain can move on
+        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
+            out["err"] = type(e).__name__
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(limit)  # a thread that is still waiting ends by itself at its own socket timeout
+    if worker.is_alive():
+        raise GeminiError("Gemini API unreachable (deadline)", 0)
+    if "http" in out:
+        code, detail = out["http"]
+        if code == 429:
             usage_limit(model, detail)
-        raise GeminiError(f"Gemini API {e.code}: {_api_reason(detail)}", e.code, detail)
-    except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, ValueError) as e:
-        raise GeminiError(f"Gemini API unreachable ({type(e).__name__})", 0)
+        raise GeminiError(f"Gemini API {code}: {_api_reason(detail)}", code, detail)
+    if "err" in out:
+        raise GeminiError(f"Gemini API unreachable ({out['err']})", 0)
+    try:
+        data = json.loads(out["body"])
+    except ValueError:
+        raise GeminiError("Gemini API unreachable (ValueError)", 0)
     use = data.get("usageMetadata", {})
     log("gemini", task=task, model=model, secs=f"{time.monotonic() - started:.1f}", tokens_in=use.get("promptTokenCount"),
         tokens_out=use.get("candidatesTokenCount"), image=any("inline_data" in p for p in parts))
@@ -1495,7 +1505,10 @@ def selftest_launch():
 def selftest_http():
     """gemini_call against a stand-in urlopen: odd replies become GeminiError with the right status."""
     import io, urllib.error, urllib.request
-    real = urllib.request.urlopen
+    global USAGE
+    real, real_usage = urllib.request.urlopen, USAGE
+    _tmp = tempfile.TemporaryDirectory()
+    USAGE = _tmp.name + "/usage.json"  # the synthetic requests below must not count in the real usage file
     class Body(io.BytesIO):
         def __enter__(self): return self
         def __exit__(self, *a): return False
@@ -1517,6 +1530,8 @@ def selftest_http():
         assert isinstance(e, GeminiError) and e.status == 204, (reply, e)  # no candidates = no text, not an IndexError
     ok = run(lambda *a, **k: Body(json.dumps({"candidates": [{"content": {"parts": [{"text": " hi "}]}}]}).encode()))
     assert ok == "hi", ok
+    USAGE = real_usage
+    _tmp.cleanup()
 
 
 def selftest_session():
