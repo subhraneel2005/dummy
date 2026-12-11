@@ -1,11 +1,11 @@
 // Floating mascot + tray + setup. Talks only to pii/brain.py, which does the redaction and the sandboxing.
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type NativeImage } from "electron";
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
-import { CACHE_DIR, CHATS_DIR, log as writeLog, newRid } from "./companion-log.js";
+import { CACHE_DIR, CHATS_DIR, log as writeLog, newRid, recentEvents } from "./companion-log.js";
 import { cleanNames, listenHooks, listenInstalled, listenState, resumeListening, startListening, stopListening, usableNames } from "./companion-listen.js";
 import { abortAct, act, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
@@ -464,6 +464,8 @@ function request(msg: object): Promise<unknown> {
 }
 
 // the pending screenshot goes with this one question; `used` tells the page whether it was consumed
+let appVersion = "";
+try { appVersion = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "rev-parse", "--short", "HEAD"], { timeout: 3000 }).toString().trim(); } catch {}
 let lastRid = ""; // the newest request's id, for the feedback form
 function ask(question: string): Promise<unknown> {
   const image = shot ? { mime: "image/png", data: shot } : undefined;
@@ -879,6 +881,19 @@ function registerIpc() {
   onMascot("companion:copy", () => lastAnswer && clipboard.writeText(lastAnswer));
   handleMascot("companion:speak", () => speak(lastAnswer));
   // permission mode (under the chat) and the usage dial; both read or set only plain values
+  // feedback: what you typed, the chat so far (redacted by the brain) and the app's own recent events go to the brain,
+  // which saves the raw record first and then has the model write up what happened (pii/brain.py, Brain.feedback)
+  handleMascot("companion:feedback", async (_event, raw: unknown) => {
+    const r = (raw ?? {}) as { category?: unknown; text?: unknown };
+    const text = typeof r.text === "string" ? r.text.trim() : "";
+    if (!text) return { error: "Write a few words first." };
+    if (text.length > 1500) return { error: "Too long: 1500 characters at most." };
+    const category = ["answer", "action", "permission", "speed", "voice", "other"].includes(String(r.category)) ? String(r.category) : "other";
+    writeLog("main", "feedback-request", { category, chars: text.length }, lastRid || undefined);
+    const settingsView = { backend: settings.backend, permission: settings.permission, activity: settings.activity, chatDays: settings.chatDays,
+      useNotes: settings.useNotes, wake: settings.wake, models: settings.models.length, roam: settings.roam };
+    return request({ feedback: { category, text, chat: chatId, rid: lastRid, events: recentEvents(100), settings: settingsView, version: appVersion } });
+  });
   onMascot("companion:listen-resume", () => {
     if (wakeTimer) clearTimeout(wakeTimer);
     resumeListening();

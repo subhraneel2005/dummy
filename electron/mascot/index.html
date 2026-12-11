@@ -70,7 +70,19 @@
             <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><span>Control</span></button>
           <span id="shot-chip" hidden>📎 screenshot <button id="shot-x" type="button" aria-label="Remove the screenshot">✕</button></span>
         </div>
+        <div id="fb-box" hidden>
+          <label for="fb-cat" class="sr-only">What it is about</label>
+          <select id="fb-cat" aria-label="What the feedback is about">
+            <option value="answer">The answer</option><option value="action">What it did on screen</option>
+            <option value="permission">Asking permission</option><option value="speed">Speed</option>
+            <option value="voice">Voice / name</option><option value="other">Something else</option>
+          </select>
+          <textarea id="fb-text" rows="3" maxlength="1500" aria-label="Your feedback" placeholder="What went wrong, or well? A few words is enough."></textarea>
+          <small id="fb-note">Sends this chat (personal details hidden) and what the app logged recently to the AI, which writes up what happened. Saved on this computer in ~/.local/share/claude-companion/feedback.</small>
+          <div class="fb-row"><button id="fb-send" type="button" class="chip accent">Send</button><button id="fb-cancel" type="button" class="chip">Cancel</button><span id="fb-state" role="status"></span></div>
+        </div>
         <div class="meta">
+          <button id="fb" type="button" class="tool" aria-expanded="false" title="Tell me what worked or did not: it is saved with the context, so it can be analysed">Feedback</button>
           <select id="perm" aria-label="Permission mode" title="How Clawd's actions are approved. Steps that may submit or send always ask.">
             <option value="manual">Ask for each step</option>
             <option value="plan">Approve the plan</option>

@@ -6,6 +6,8 @@ const check = (name, ok, extra = "") => { console.log(ok ? "  ok  " : "  FAIL", 
 const sent = [];
 ipcMain.on("companion:permission", (_e, m) => sent.push(m));
 ipcMain.handle("companion:usage", () => ({ primary: "gemini-flash-lite-latest", used: 90, limit: 100, learned: true, resetAt: Date.now() + 3 * 3600e3, blockedUntil: 0, api: true, models: [{ name: "gemini-flash-lite-latest", n: 90, tokens: 1234 }] }));
+const fbSeen = [];
+ipcMain.handle("companion:feedback", (_e, p) => (fbSeen.push(p), p.text ? { id: "x", saved: true, analysis: { summary: "asked too often" } } : { error: "Write a few words first." }));
 for (const c of ["companion:history", "companion:chats", "companion:stroll", "companion:ask"]) ipcMain.handle(c, () => ({ turns: [], chats: [] }));
 app.whenReady().then(async () => {
   const w = new BrowserWindow({ show: false, webPreferences: { preload: join(here, "..", "mascot", "preload.cjs"), sandbox: true } });
@@ -21,6 +23,14 @@ app.whenReady().then(async () => {
   await js(`const s = document.getElementById('perm'); s.value = 'auto'; s.dispatchEvent(new Event('change'))`);
   await wait(200);
   check("choosing a permission mode tells the main process", sent.join() === "auto", sent.join());
+  await js(`document.getElementById('fb').click()`);
+  check("the feedback form opens", (await js(`!document.getElementById('fb-box').hidden`)) && (await js(`document.getElementById('fb').getAttribute('aria-expanded')`)) === "true");
+  await js(`document.getElementById('fb-send').click()`);
+  await wait(200);
+  check("an empty feedback is refused with a message", (await js(`document.getElementById('fb-state').textContent`)).includes("few words"), await js(`document.getElementById('fb-state').textContent`));
+  await js(`document.getElementById('fb-cat').value = 'permission'; document.getElementById('fb-text').value = 'it asked three times'; document.getElementById('fb-send').click()`);
+  await wait(300);
+  check("feedback goes out with its category and text, and the write-up is shown", fbSeen.at(-1)?.category === "permission" && fbSeen.at(-1)?.text === "it asked three times" && (await js(`document.getElementById('fb-state').textContent`)).includes("asked too often"), JSON.stringify(fbSeen));
   console.log(failures.length ? `${failures.length} FAILED` : "all ok");
   app.exit(failures.length ? 1 : 0);
 });

@@ -198,3 +198,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, .chip:focus-
 /* the ear: shown whenever the microphone is open for the wake name */
 #ear { position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--bg); pointer-events: none; }
 #ear::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: var(--bg); }
+
+/* ---------- feedback ---------- */
+#fb-box { margin-top: 6px; padding: 8px; background: var(--bg-2); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; gap: 6px; }
+#fb-box select, #fb-box textarea { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; font: inherit; }
+#fb-box textarea { resize: vertical; min-height: 3.6em; }
+#fb-note { color: var(--muted); font-size: 11px; }
+.fb-row { display: flex; gap: 6px; align-items: center; }
+#fb-state { color: var(--muted); font-size: 11.5px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
