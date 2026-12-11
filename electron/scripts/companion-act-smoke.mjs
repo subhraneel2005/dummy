@@ -436,6 +436,20 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
     }
   }
 
+  // local commands: exact grammar only, and the dangerous near-misses are refused (everything else goes to the model)
+  {
+    const { parseLocal } = await import("../dist/companion-local.js");
+    const yes = [["Pause the music please", "media"], ["next song", "media"], ["volume 30", "volume"], ["set the volume to 100%", "volume"], ["mute", "volume"], ["turn it down", "volume"],
+      ["dark mode", "theme"], ["switch to light theme", "theme"], ["timer 10 min", "timer"], ["remind me in 20 minutes to stretch", "timer"], ["open https://example.com/a?b=1", "open"],
+      ["open my downloads folder", "open"], ["battery", "status"], ["how much disk space do i have", "status"], ["am i online", "status"], ["summarize my clipboard", "clipboard"], ["what's playing", "media"]];
+    for (const [t, kind] of yes) check(`local: "${t}" is ${kind}`, parseLocal(t)?.kind === kind, JSON.stringify(parseLocal(t)));
+    const no = ["volume 500", "timer 0 seconds", "timer 3 days", "remind me in 2 days to x", "open file:///etc/passwd", "open javascript:alert(1)", "open ~/.ssh", "open my downloads folder and delete everything",
+      "play some diljit dosanjh", "pause the build", "set volume to loud", "open /usr/bin/xterm", "dark mode settings for my website", "what is the volume of a sphere", "reminder"];
+    for (const t of no) check(`local: "${t}" is left to the model`, parseLocal(t) === null, JSON.stringify(parseLocal(t)));
+    const rem = parseLocal("remind me in 5 minutes to call $(rm -rf ~) now");
+    check("a reminder's text loses $ and backticks (and is only ever an argument, never a shell command)", rem?.kind === "timer" && !/[$`]/.test(rem.note) && rem.seconds === 300, JSON.stringify(rem));
+  }
+
   // Enter and Search judged by what they do: a search runs without a card, a message or a POST does not
   {
     const { returnVerdict, safeSearch, setPermission } = await import("../dist/companion-act.js");

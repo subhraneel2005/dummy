@@ -63,6 +63,9 @@ function approve(mascot: BrowserWindow | null, text: string, overview = false): 
   });
 }
 
+/** One approval card, for actions that are not part of a plan (a local command in "Ask for each step" mode). */
+export const askApproval = (mascot: BrowserWindow | null, text: string) => approve(mascot, text);
+
 export function registerAct(mascot: () => BrowserWindow | null) {
   ipcMain.on("companion:act-decide", (event, id: unknown, yes: unknown) => {
     const win = mascot();

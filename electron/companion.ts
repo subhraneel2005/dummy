@@ -7,7 +7,8 @@ import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
 import { CACHE_DIR, CHATS_DIR, log as writeLog, newRid, recentEvents } from "./companion-log.js";
 import { cleanNames, listenHooks, listenInstalled, listenState, resumeListening, startListening, stopListening, usableNames } from "./companion-listen.js";
-import { abortAct, act, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
+import { describeLocal, parseLocal, runLocal } from "./companion-local.js";
+import { abortAct, act, askApproval, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
   addKey, fetchModels, hasSecret, isFirstRun, listKeys, loadSettings, readKey, readSecret, removeKey, renameKey, saveSecret,
   saveSettings, updateKey, type Backend, type Settings,
@@ -464,6 +465,22 @@ function request(msg: object): Promise<unknown> {
 }
 
 // the pending screenshot goes with this one question; `used` tells the page whether it was consumed
+// A short command Clawd can do itself (volume, pause, timer...): done here, no model, no screenshot. null = not one.
+async function tryLocal(text: string): Promise<{ say: string; ai?: string; desc: string } | null> {
+  const a = parseLocal(text);
+  if (!a) return null;
+  const desc = describeLocal(a), rid = newRid();
+  if (settings.permission === "manual" && (await askApproval(win, desc)) === "no") return { say: "Cancelled.", desc };
+  try {
+    const r = await runLocal(a, { clipboard: () => clipboard.readText() });
+    writeLog("main", "local", { kind: a.kind, ok: true }, rid);
+    return { ...r, desc };
+  } catch (e) {
+    writeLog("main", "local", { kind: a.kind, ok: false, error: (e as Error).message }, rid);
+    return null; // the tool is missing here: the model may still manage
+  }
+}
+
 let appVersion = "";
 try { appVersion = execFileSync("git", ["-C", join(import.meta.dirname, ".."), "rev-parse", "--short", "HEAD"], { timeout: 3000 }).toString().trim(); } catch {}
 let lastRid = ""; // the newest request's id, for the feedback form
@@ -764,12 +781,15 @@ function registerIpc() {
   handleMascot("companion:ask", async (_event, question: unknown) => {
     if (typeof question !== "string" || !question.trim() || question.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still thinking about the last one.", shotUsed: false }; // the screenshot stays pending
+    const local = await tryLocal(question);
+    if (local && !local.ai) { lastAnswer = local.say; return { answer: local.say, filled: [], files: [], shotUsed: false }; }
+    const asked = local?.ai ?? question; // "summarize my clipboard": the copied text goes to the model as the request
     busy = true;
     buildMenu();
     const hadShot = Boolean(shot);
     const gen = ++chatGen; // any older chat-history reply still on its way is now stale
     try {
-      const reply = (await ask(question)) as { files?: { name: string; path: string }[] };
+      const reply = (await ask(asked)) as { files?: { name: string; path: string }[] };
       files = [];
       const vault = vaultReal();
       for (const f of reply.files ?? []) {
@@ -795,9 +815,12 @@ function registerIpc() {
   handleMascot("companion:act", async (_event, text: unknown) => {
     if (typeof text !== "string" || !text.trim() || text.length > 4000) return { error: "Empty or too long." };
     if (busy) return { error: "Still busy with the last one." };
+    const local = await tryLocal(text);
+    if (local && !local.ai) return { say: local.say, done: [local.desc], skipped: [] };
     busy = true;
     buildMenu();
     try {
+      if (local?.ai) { const r = (await ask(local.ai)) as { answer?: string }; return { say: r.answer ?? "", done: [], skipped: [] }; }
       return await act(text, { request, mascot: () => win });
     } catch (e) {
       return { error: (e as Error).message };
