@@ -19,7 +19,7 @@
     "test:setup": "electron scripts/setup-smoke.mjs",
     "test:panel": "electron scripts/panel-smoke.mjs",
     "test:voice": "electron scripts/voice-smoke.mjs",
-    "test:act": "npm run build && COMPANION_FAKE_SCREEN=1 electron scripts/companion-act-smoke.mjs && python3 -I scripts/remote.py selftest && python3 -B ../pii/brain.py selftest && python3 -B ../pii/listen.py selftest",
+    "test:act": "npm run build && export COMPANION_DATA_DIR=$(mktemp -d) && COMPANION_FAKE_SCREEN=1 electron scripts/companion-act-smoke.mjs && python3 -I scripts/remote.py selftest && python3 -B ../pii/brain.py selftest && python3 -B ../pii/listen.py selftest && python3 -B ../pii/pii.py selftest",
     "test:remote-live": "python3 -I scripts/remote-smoke.py",
     "test:md": "electron scripts/md-smoke.mjs"
   },

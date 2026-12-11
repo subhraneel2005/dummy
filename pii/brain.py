@@ -17,7 +17,10 @@ import desk_apps as apps_mod
 
 HOME = os.path.expanduser("~")
 VAULT = os.environ.get("COMPANION_VAULT", HOME + "/Obsidian/Main")
-CACHE = HOME + "/.cache/claude-companion"
+# COMPANION_DATA_DIR moves everything the companion writes (chats, cache, logs, usage, feedback) into one folder:
+# the tests set it so they can never touch real data
+DATA = os.environ.get("COMPANION_DATA_DIR", "")
+CACHE = (DATA + "/cache") if DATA else HOME + "/.cache/claude-companion"
 MIRROR, AGY_HOME = CACHE + "/vault", CACHE + "/agy-home"
 AGY = os.environ.get("COMPANION_AGY", HOME + "/.local/bin/agy")
 MODEL = os.environ.get("COMPANION_MODEL", "gemini-4-hydrogen-low")
@@ -25,7 +28,7 @@ SKIP_DIRS = {"confidential"}
 SKIP_FILES = {"claude.md", "agents.md", "gemini.md"}  # instructions for other tools, not knowledge
 TURNS_PER_SESSION = 6  # the conversation grows each turn; a fresh session keeps prompts small
 TURN_TIMEOUT = 60
-CHATS = HOME + "/.local/share/claude-companion/chats"  # redacted: placeholders, never your real details
+CHATS = (DATA + "/chats") if DATA else HOME + "/.local/share/claude-companion/chats"  # redacted: placeholders, never your real details
 LOGS = CACHE + "/logs"
 HISTORY_CHARS = 6000   # recent turns sent with each question
 COMPACT_AT = 9000      # unsummarised turns longer than this get folded into the summary (after answering)
@@ -41,15 +44,33 @@ COOLDOWN = 180        # a model that just said "overloaded" or "quota" is skippe
 RETRYABLE = {0, 204, 404, 408, 429, 500, 502, 503, 504}  # next model: overloaded, quota, retired, timeout, blocked/empty answer
 
 
+_rid = threading.local()
+
+
+def set_rid(rid):
+    """The request id main gave this request: every event logged meanwhile carries it."""
+    _rid.v = rid if isinstance(rid, str) and re.fullmatch(r"[\w-]{1,40}", rid) else None
+
+
 def log(event, **fields):
-    """Timings and counts only, never question, answer or page text. Kept under ~1 MB."""
+    """One JSON line per event in events.jsonl (shared with the app): timings, counts, model names and reason codes,
+    never question, answer, page text or keys. Rotated at ~2 MB (three files kept)."""
     os.makedirs(LOGS, mode=0o700, exist_ok=True)
-    path = LOGS + "/brain.log"
+    path = LOGS + "/events.jsonl"
+    rec = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), "src": "brain", "ev": event}
+    if getattr(_rid, "v", None):
+        rec["rid"] = _rid.v
+    for k, v in fields.items():
+        rec[k] = v if isinstance(v, (int, float, bool)) or v is None else str(v)[:80]
     with contextlib.suppress(OSError):
-        if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
+        if os.path.exists(path) and os.path.getsize(path) > 2_000_000:
+            for i in (2, 1):
+                if os.path.exists(f"{path}.{i}"):
+                    os.replace(f"{path}.{i}", f"{path}.{i + 1}")
             os.replace(path, path + ".1")
-        with open(path, "a") as f:
-            f.write(time.strftime("%F %T ") + event + "".join(f" {k}={v}" for k, v in fields.items()) + "\n")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "a") as f:
+            f.write(json.dumps(rec) + "\n")
 
 
 # ---------- conversations: one JSON file per chat, holding the redacted text the model saw ----------
@@ -1179,6 +1200,7 @@ def serve():
         for line in sys.stdin:  # EOF (the app quit or turned off) ends the loop
             try:
                 msg = json.loads(line)
+                set_rid(msg.get("rid") if isinstance(msg, dict) else None)
                 if "config" in msg:
                     brain.configure(msg["config"])
                     with brain.lock:  # not while a summary is being written
@@ -1264,7 +1286,14 @@ def check():
     return ok and not leaks
 
 
+def _assert_isolated():
+    """Every path the companion writes must be under COMPANION_DATA_DIR, so a test can never touch real data."""
+    assert DATA and CHATS.startswith(DATA) and LOGS.startswith(DATA) and USAGE.startswith(DATA), \
+        "run the selftest with COMPANION_DATA_DIR set to a temp folder"
+
+
 def selftest():
+    _assert_isolated()
     store = {"phone.primary": "9000012345", "name.full": "Test Person"}
     with tempfile.TemporaryDirectory() as t:
         vault, out = t + "/vault", t + "/out"

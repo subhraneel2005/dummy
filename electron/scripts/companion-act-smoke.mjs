@@ -49,6 +49,7 @@ const POINTER_FORM = `<!doctype html><title>Pointer form</title>
 const NOGUARD_FORM = POINTER_FORM.replace("<form ", "<script>document.addEventListener = function () { throw new Error('no listeners'); };</script><form "); // the submit guard cannot be installed
 const SLEEP_FORM = POINTER_FORM.replace("onmousedown=\"this.type = 'submit'\"", "onmousedown=\"var x = new XMLHttpRequest(); x.open('GET', '/sleep', false); x.send(); this.type = 'submit'\""); // Sleep arrives during the click
 const DEST_FORM = POINTER_FORM.replace('<form ', '<form action="/a" ').replace('id="go"', 'id="go" formaction="/a"');
+const searchForm = (method, extra = "") => `<!doctype html><title>Search page</title><form role="search" method="${method}" action="/results">${extra}<label>Query <input type="search" name="q" id="q"></label><button>Search</button></form>`;
 const WIZ1 = `<!doctype html><title>Wizard 1</title><label>Full name <input id="name"></label><label>Nickname <input id="nick"></label><button type="button" onclick="location = '/wiz2'">Next</button>`;
 const WIZ2 = `<!doctype html><title>Wizard 2</title><form onsubmit="event.preventDefault(); document.title = 'SUBMITTED'"><label>Email <input id="em"></label><button>Submit</button></form>`;
 const FORMACT_FORM = POINTER_FORM.replace('<form ', '<form id="the" action="/a" '); // only the FORM's action changes (the button has no formaction)
@@ -63,7 +64,7 @@ const check = (label, ok, detail = "") => {
 };
 
 async function run() {
-  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : q.url === "/wiz1" ? WIZ1 : q.url === "/wiz2" ? WIZ2 : q.url === "/formact" ? FORMACT_FORM : q.url === "/stop" ? STOP_FORM : FORM)).listen(0, "127.0.0.1");
+  const server = createServer((q, r) => r.end(q.url === "/continue" ? CONTINUE_FORM : q.url === "/dynamic" ? DYNAMIC_FORM : q.url === "/swap" ? SWAP_FORM : q.url === "/pointer" ? POINTER_FORM : q.url === "/noguard" ? NOGUARD_FORM : q.url === "/sleep" ? (abortAct(), "ok") : q.url === "/sleepform" ? SLEEP_FORM : q.url === "/dest" ? DEST_FORM : q.url === "/valid" ? VALID_FORM : q.url.startsWith("/results") ? "<!doctype html><title>Results</title>ok" : q.url === "/gsearch" ? searchForm("get") : q.url === "/psearch" ? searchForm("post") : q.url === "/gsearch-pw" ? searchForm("get", "<input type=password name=p>") : q.url === "/wiz1" ? WIZ1 : q.url === "/wiz2" ? WIZ2 : q.url === "/formact" ? FORMACT_FORM : q.url === "/stop" ? STOP_FORM : FORM)).listen(0, "127.0.0.1");
   await new Promise((r) => server.once("listening", r));
   const url = `http://127.0.0.1:${server.address().port}/`;
 
@@ -432,6 +433,31 @@ d = json.load(sys.stdin); print(json.dumps(brain.check_plan(d["raw"], d["store"]
       check("...the clicks and typing reached the screen helper after the launch", JSON.stringify(fakeSent.map((m) => Object.keys(m)[0])) === JSON.stringify(["click", "type", "key", "click"]), JSON.stringify(fakeSent));
     } else {
       check("a denied launch opens nothing and stops", fakeLaunched.length === 0 && seen.length === 1 && fakeSent.length === 0, JSON.stringify({ seen, fakeLaunched, fakeSent, r }));
+    }
+  }
+
+  // Enter and Search judged by what they do: a search runs without a card, a message or a POST does not
+  {
+    const { returnVerdict, safeSearch, setPermission } = await import("../dist/companion-act.js");
+    const rv = [
+      ["search for lofi on youtube", "Search", false, "search"], ["play diljit dosanjh", "Full name", false, "search"], ["open the downloads page", "Address bar", false, "search"],
+      ["reply hi to sam", "Search", false, "compose"], ["search the chat", "Message", false, "compose"], ["search for cats on slack", "Search", false, "compose"],
+      ["search for my email", "Search", true, "compose"], ["do it", "Full name", false, "unknown"],
+    ];
+    for (const [req, field, personal, want] of rv) check(`Enter: "${req}" in "${field}"${personal ? " (personal)" : ""} is ${want}`, returnVerdict(req, field, personal) === want, returnVerdict(req, field, personal));
+    const g = { submits: true, method: "get", search: true, secret: false };
+    check("a GET search form is only a search; POST, passwords, personal values and strong labels are not",
+      safeSearch(g, "Search", false) && !safeSearch({ ...g, method: "post" }, "Search", false) && !safeSearch({ ...g, secret: true }, "Search", false) && !safeSearch(g, "Search", true) && !safeSearch(g, "Buy now", false));
+    for (const [route, want, extra] of [["gsearch", 0, "navigates"], ["psearch", 1, "asks, naming the POST"], ["gsearch-pw", 1, "asks (a password field)"]]) {
+      setPermission("auto");
+      const w = await standIn("false");
+      await act(`search for cats at ${url}${route}`, { request: async (msg) => {
+        const ref = (n, role) => msg.page.fields.find((f) => f.name.includes(n) && (!role || f.role === role))?.ref;
+        return planVia(JSON.stringify({ say: "x", more: false, actions: [{ do: "fill", ref: ref("Query"), value: "cats" }, { do: "click", ref: ref("Search", "button") }] }), msg.page);
+      }, mascot: () => w });
+      const c = await cardsOf(w);
+      setPermission("plan");
+      check(`Auto, search form /${route}: ${extra}`, c.length === want && (want === 0 ? browser.pageInfo().title === "Results" : browser.pageInfo().title === "Search page" && (route !== "psearch" || c[0].includes("POST"))), JSON.stringify([c, browser.pageInfo().title]));
     }
   }
 

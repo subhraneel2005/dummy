@@ -10,20 +10,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import * as browser from "./browser/window.js";
+import { log as writeLog, newRid } from "./companion-log.js";
 
 const scripts = join(import.meta.dirname, "..", "scripts");
 const APPROVE_WAIT = 120_000;
-const LOGS = join(homedir(), ".cache", "claude-companion", "logs");
 
 // timings and counts only (never values, page text or the request), to find where a slow "Do it" spends its time
+let currentRid: string | undefined; // the request being acted on: every event it logs carries it
 function log(event: string, fields: Record<string, unknown> = {}) {
-  try {
-    mkdirSync(LOGS, { recursive: true, mode: 0o700 });
-    const file = join(LOGS, "act.log");
-    try { if (statSync(file).size > 1_000_000) renameSync(file, file + ".1"); } catch {}
-    appendFileSync(file, `${new Date().toISOString()} ${event}` +
-      Object.entries(fields).map(([k, v]) => ` ${k}=${v}`).join("") + "\n", { mode: 0o600 });
-  } catch {}
+  writeLog("act", event, fields, currentRid);
 }
 const secs = (t: number) => ((Date.now() - t) / 1000).toFixed(1);
 
@@ -167,6 +162,42 @@ const SUBMIT_CHECK = `function () {
   if (this.tagName === "INPUT") return t === "submit" || t === "image";
   return this.tagName === "BUTTON" && t === "submit" && Boolean(this.form);
 }`;
+
+// Like SUBMIT_CHECK but says where it goes: a GET form that is a search (role=search, a search box) with no password
+// field is just navigation, a POST (or anything else) is a submission. Runs in the page, `this` = the element.
+const SUBMIT_INFO = `function () {
+  const t = String(this.type || "").toLowerCase();
+  const submits = this.tagName === "INPUT" ? (t === "submit" || t === "image") : (this.tagName === "BUTTON" && t === "submit" && Boolean(this.form));
+  if (!submits) return { submits: false };
+  const f = this.form;
+  const method = String(this.formMethod || (f && f.method) || "get").toLowerCase();
+  const search = Boolean(f && (f.getAttribute("role") === "search" || f.closest("[role=search]") || f.querySelector("input[type=search], [role=searchbox]")));
+  const secret = Boolean(f && f.querySelector("input[type=password]"));
+  let host = "";
+  try { host = new URL(this.formAction || (f && f.action) || location.href, location.href).host; } catch {}
+  return { submits: true, method, search, secret, host };
+}`;
+type SubmitInfo = { submits: boolean; method?: string; search?: boolean; secret?: boolean; host?: string };
+// a button that clearly sends, pays or deletes is never "just a search", whatever form it sits in
+const STRONG = /send|pay|buy|order|delete|confirm|subscribe|donate|book|post|register|sign ?(up|in)|log ?in|checkout/i;
+/** A submit control that only navigates: a GET search form, nothing personal typed into the page, not a strong label. */
+export function safeSearch(info: SubmitInfo, label: string, personalTyped: boolean) {
+  return Boolean(info.submits && info.method === "get" && info.search && !info.secret && !personalTyped && !STRONG.test(label));
+}
+
+// Enter on the screen: a search or a navigation is not a send. Local evidence only: the user's own words ask for it,
+// the field is not a message box, nothing personal was typed, and the app is not a chat app.
+const SEARCH_ASK = /\b(search|find|look ?up|google|play|open|go to|navigate|browse|show me|watch|listen)\b/i;
+const SEND_ASK = /\b(send|submit|post|reply|publish|pay|buy|order|book|confirm|checkout|subscribe|message|email|tweet|comment)\b/i;
+const COMPOSE = /message|reply|comment|chat|compose|email|mail|post|tweet|write|caption|description|review|bio/i;
+const SEARCHY = /search|find|look ?up|query|filter|address|url|location|omnibox|go to/i;
+const CHAT_APPS = /\b(slack|discord|telegram|whatsapp|teams|messenger|signal|skype|zoom chat|gmail|outlook|thunderbird)\b/i;
+export function returnVerdict(request: string, fieldLabel: string | undefined, typedPersonal: boolean): "search" | "compose" | "unknown" {
+  const label = fieldLabel ?? "";
+  if (COMPOSE.test(label) || SEND_ASK.test(request) || CHAT_APPS.test(request) || typedPersonal) return "compose";
+  if (SEARCHY.test(label) || SEARCH_ASK.test(request)) return "search";
+  return "unknown";
+}
 
 // tests only: the app ids "launched" instead of started
 export const fakeLaunched: string[] = [];
@@ -319,6 +350,7 @@ export const screenModeOn = () => Boolean(screenSession);
 
 export async function act(text: string, ctx: ActContext): Promise<{ say: string; done: string[]; skipped: string[] } | { error: string }> {
   const t0 = Date.now();
+  const rid = (currentRid = newRid());
   const gen = actGen; // taken before anything is awaited: a Sleep during the page open must stop the action too
   const gone = () => gen !== actGen;
   const url = text.match(/https?:\/\/[^\s"'<>]+/)?.[0];
@@ -350,15 +382,33 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
   const submitRefs = new Set<number>();
   // Auto: "Next" and "Back" only move through a form, they are not the submission
   const navOnly = (step: Step) => mode === "auto" && step.do === "click" && /^(next( step| page)?|back|previous)$/i.test((onPage ? label(step.ref) : step.what ?? "").trim());
-  // Return in a search box starts a search; anywhere else it may submit
-  const searchReturn = (step: Step, steps: Step[]) => {
-    const i = steps.indexOf(step);
-    return step.do === "key" && !onPage && steps[i - 1]?.do === "type" && steps[i - 2]?.do === "click" && /search|find|look ?up|query|filter/i.test(steps[i - 2]?.what ?? "");
+  const infoOf = new Map<number, SubmitInfo>(); // page: what each planned click would do (from the page itself)
+  const searchRefs = new Set<number>(); // page: clicks that only run a search (GET): no card
+  let personalTyped = false; // something filled from the user's details: a GET would put it in the address
+  /** Why a step needs its own card (reason code for the log, words for the card), or null when it does not. */
+  const riskWhy = (step: Step, all: Step[] = []): { code: string; text: string } | null => {
+    if (step.do === "launch") return mode === "auto" ? null : { code: "launch", text: "This opens an app on your computer." };
+    if (step.do === "click") {
+      if (navOnly(step)) return null;
+      const lab = onPage ? label(step.ref) : step.what ?? "";
+      if (onPage && searchRefs.has(step.ref!)) return null;
+      if (onPage && submitRefs.has(step.ref!)) {
+        const i = infoOf.get(step.ref!);
+        return { code: i?.method === "post" ? "submit-post" : "submit", text: `This submits a form${i?.host ? " (" + (i.method ?? "post").toUpperCase() + " to " + i.host + ")" : ""}.` };
+      }
+      return SUBMITS.test(lab) ? { code: "submit-label", text: `The button “${lab.slice(0, 40)}” may submit or send.` } : null;
+    }
+    if (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "")) {
+      const i = all.indexOf(step);
+      const typed = i > 0 && all[i - 1]?.do === "type" ? all[i - 1] : undefined;
+      const field = typed && all[i - 2]?.do === "click" ? all[i - 2]?.what : undefined;
+      const v = onPage ? "unknown" : returnVerdict(text, field, Boolean(typed?.personal));
+      return v === "search" ? null : { code: v === "compose" ? "return-compose" : "return-unknown", text: v === "compose" ? "Return may send this message." : "Return may submit or send here." };
+    }
+    if (step.do === "type" && /[\r\n]/.test(step.text ?? "")) return { code: "newline", text: "The text contains a new line, which presses Return." };
+    return null;
   };
-  const risky = (step: Step, all: Step[] = []) =>
-    (step.do === "click" && !navOnly(step) && (SUBMITS.test(onPage ? label(step.ref) : step.what ?? "") || (onPage && submitRefs.has(step.ref!)))) ||
-    (step.do === "key" && /^(Return|Enter)$/i.test(step.name ?? "") && !searchReturn(step, all)) ||
-    (step.do === "type" && /[\r\n]/.test(step.text ?? ""));
+  const risky = (step: Step, all: Step[] = []) => riskWhy(step, all) !== null;
   // handed to the browser helpers, which call it right after their own waits (scrolling, focusing), before any effect
   const abortCheck = (at: string) => {
     fakeHooks.duringHelper?.(at);
@@ -395,7 +445,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         t = Date.now();
         // what was done, by label and action only: a filled value never goes back to the model
         const record = done.map((d) => d.replace(/^Fill (“.*?”) with “[\s\S]*”$/, "Filled $1").split("\n")[0]!);
-        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: record })) as Plan;
+        plan = (await ctx.request({ act: text, page: { title: snap.page.title, fields }, done: record, rid })) as Plan;
       } else {
         let image: string;
         try {
@@ -408,7 +458,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         log("screenshot", { pass, secs: secs(t), kb: Math.round(image.length * 0.75 / 1024) });
         if (gone()) break; // Sleep during the capture: the image is never handed to the brain
         t = Date.now();
-        plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image }, done: [...filled] })) as Plan;
+        plan = (await ctx.request({ act: text, image: { mime: "image/png", data: image }, done: [...filled], rid })) as Plan;
       }
       log("plan", { mode: onPage ? "page" : "screen", pass, secs: secs(t), steps: plan.actions?.length ?? 0, more: Boolean(plan.more), error: Boolean(plan.error) });
       if (plan.error) {
@@ -424,7 +474,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         for (const s of steps) {
           if (s.do !== "click" || s.ref === undefined) continue;
           try {
-            if (await browser.callRef<boolean>(s.ref, SUBMIT_CHECK)) submitRefs.add(s.ref);
+            const info = await browser.callRef<SubmitInfo>(s.ref, SUBMIT_INFO);
+            infoOf.set(s.ref, info);
+            if (!info.submits) continue;
+            if (safeSearch(info, label(s.ref), personalTyped || steps.some((x) => x.personal))) searchRefs.add(s.ref);
+            else submitRefs.add(s.ref);
           } catch {} // a detached element: the label check still applies
         }
       }
@@ -453,7 +507,8 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
           stop = true;
           break;
         }
-        let card = describe(step) + (risky(step, steps) ? "\n⚠ This may submit or send." : "");
+        let why = riskWhy(step, steps);
+        let card = describe(step) + (why ? "\n⚠ " + why.text : "");
         if (onPage && step.do === "fill") {
           try {
             const info = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
@@ -472,25 +527,30 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         }
         // a button's type can change while the plan runs (an earlier fill may turn it into a submit): ask the page
         // again for every click; if it cannot say, treat the click as a submit
-        const submitNow = async () => {
+        const submitNow = async (): Promise<SubmitInfo> => {
           try {
-            return Boolean(await browser.callRef<boolean>(step.ref!, SUBMIT_CHECK));
+            return await browser.callRef<SubmitInfo>(step.ref!, SUBMIT_INFO);
           } catch {
-            return true;
+            return { submits: true }; // cannot tell: treat it as a submit
           }
         };
         if (onPage && step.do === "click") {
-          if (await submitNow()) submitRefs.add(step.ref!);
-          else submitRefs.delete(step.ref!);
+          const info = await submitNow();
+          infoOf.set(step.ref!, info);
+          searchRefs.delete(step.ref!);
+          submitRefs.delete(step.ref!);
+          if (info.submits) (safeSearch(info, label(step.ref), personalTyped) ? searchRefs : submitRefs).add(step.ref!);
         }
-        const askedAsRisky = risky(step, steps);
-        if (askedAsRisky) card = describe(step) + "\n⚠ This may submit or send."; // the live check may have just found it
+        why = riskWhy(step, steps); // the live check may have just found it
+        const askedAsRisky = why !== null;
+        if (why) card = describe(step) + "\n⚠ " + why.text;
         if (!all || askedAsRisky || (step.do === "launch" && mode !== "auto")) { // Approve all does not cover opening an app; Auto does
           if (hidden) ctx.mascot()?.showInactive();
           hidden = false;
           const t = Date.now();
           const d = await approve(ctx.mascot(), card);
           waited += Date.now() - t;
+          log("card", { code: why?.code ?? (all ? "approve-all" : "step"), kind: step.do, decision: d });
           if (d === "no") {
             skipped.push(`${card} (not approved; stopped here)`);
             stop = true;
@@ -506,6 +566,7 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
         let counted = false; // a page click is recorded as soon as it happened
         if (onPage) {
           try {
+            if (step.do === "fill" && step.personal) personalTyped = true;
             if (step.do === "fill") { // the field may have changed while the card waited: check again, right before typing
               const again = await browser.callRef<{ type: string; hint: string }>(step.ref!, FIELD_INFO);
               if (secretField(again)) {
@@ -524,10 +585,11 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               // that has become a submit control then gets its own card, even after "Approve all"
               // a click already approved as a submit has no check; a plain click is checked after the scroll and guarded
               // against submitting during the click itself (see clickRef)
-              const verify = askedAsRisky || navOnly(step) ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
+              const verify = askedAsRisky || navOnly(step) || searchRefs.has(step.ref!) ? undefined : async (run: <T>(fn: string) => Promise<T>) => {
                 await fakeHooks.afterScroll?.(run); // test-only: the page changes while the element is scrolled into view
                 try {
-                  return !(await run<boolean>(SUBMIT_CHECK));
+                  const info = await run<SubmitInfo>(SUBMIT_INFO);
+                  return !info.submits || safeSearch(info, label(step.ref), personalTyped); // a search that appeared meanwhile needs no card
                 } catch {
                   return false; // cannot tell: treat it as a submit
                 }
@@ -537,29 +599,30 @@ export async function act(text: string, ctx: ActContext): Promise<{ say: string;
               } catch (e) {
                 // "needs-approval": the click was NOT made (it would submit); "submit-blocked": it was made and only
                 // its submission was held, so approving resumes that submission and must not click again
-                const why = (e as Error).message;
-                if (why !== "needs-approval" && why !== "submit-blocked") throw e;
+                const held = (e as Error).message;
+                if (held !== "needs-approval" && held !== "submit-blocked") throw e;
                 submitRefs.add(step.ref!);
-                if (why === "submit-blocked") { // the click itself did happen: record it whatever follows
+                if (held === "submit-blocked") { // the click itself did happen: record it whatever follows
                   done.push(card);
                   counted = true;
                 }
                 if (gone()) { // Sleep while the click ran: no card for the old plan on a new mascot
-                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
+                  if (held === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
                   skipped.push("Stopped: Clawd went to sleep.");
                   stop = true;
                   break;
                 }
                 const t = Date.now();
-                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ This may submit or send.");
+                const d = await approve(ctx.mascot(), describe(step) + "\n⚠ " + (why?.text ?? "This may submit a form."));
                 waited += Date.now() - t;
+                log("card", { code: why?.code ?? "late-submit", kind: step.do, decision: d });
                 if (d === "no" || gone()) {
-                  if (why === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
+                  if (held === "submit-blocked") await browser.resumeBlockedSubmit(false).catch(() => "discarded");
                   skipped.push(`${describe(step)} (not approved; stopped here)`);
                   stop = true;
                   break;
                 }
-                if (why === "submit-blocked") {
+                if (held === "submit-blocked") {
                   await fakeHooks.beforeResume?.();
                   const res = await browser.resumeBlockedSubmit(true, abortCheck);
                   if (res !== "submitted") { // gone to sleep meanwhile, or the held button is no longer a valid submitter

@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { watchClaude } from "./claude-watch.js";
+import { CACHE_DIR, CHATS_DIR, log as writeLog, newRid } from "./companion-log.js";
 import { cleanNames, listenHooks, listenInstalled, listenState, resumeListening, startListening, stopListening, usableNames } from "./companion-listen.js";
 import { abortAct, act, registerAct, screenModeOn, setPermission, setScreenMode } from "./companion-act.js";
 import {
@@ -463,10 +464,13 @@ function request(msg: object): Promise<unknown> {
 }
 
 // the pending screenshot goes with this one question; `used` tells the page whether it was consumed
+let lastRid = ""; // the newest request's id, for the feedback form
 function ask(question: string): Promise<unknown> {
   const image = shot ? { mime: "image/png", data: shot } : undefined;
   shot = null;
-  return request({ question, image, chat: chatId });
+  const rid = (lastRid = newRid());
+  writeLog("main", "ask", { chars: question.length, image: Boolean(image), backend: settings.backend, chain: settings.models.length }, rid);
+  return request({ question, image, chat: chatId, rid });
 }
 
 // GNOME's own picker via the screenshot portal. The mascot hides meanwhile so it is not in the picture;
@@ -647,8 +651,6 @@ function buildMenu() {
   ]));
 }
 
-const CHATS_DIR = join(homedir(), ".local", "share", "claude-companion", "chats");
-const CACHE_DIR = join(homedir(), ".cache", "claude-companion");
 // asks, then has the brain delete (in its queue, so after any running question) and reports only what really happened
 async function clearData(what: "chats" | "cache"): Promise<{ ok?: true; message?: string; error?: string }> {
   const opts: Electron.MessageBoxSyncOptions = { type: "question", buttons: ["Cancel", "Delete"], defaultId: 0, cancelId: 0,
